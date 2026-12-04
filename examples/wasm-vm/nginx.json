@@ -1,0 +1,24 @@
+{
+  "apps": [
+    {
+      "hostname": "nginx.local",
+      "entrypoint": "",
+      "wasm_vm": {
+        "kernel": "REPLACE/package/dist/unkernel.wasm",
+        "bundle": "REPLACE/unkernel.bundle.fetch.js",
+        "distro": "REPLACE/nginx.erofs",
+        "command": "/docker-entrypoint.sh nginx -g 'daemon off;' &",
+        "mode": "server",
+        "port": 80,
+        "idle_timeout_secs": 300,
+        "max_lifetime_secs": 3600,
+        "max_requests": 10000,
+        "console_enabled": true,
+        "console_allow_write": true,
+        "eager_boot": true
+      },
+      "limits": { "memory_mb": 1024, "workers": 1, "timeout_secs": 60 }
+    }
+  ],
+  "server": { "port": 8100, "host": "127.0.0.1" }
+}
