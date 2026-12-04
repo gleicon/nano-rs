@@ -226,7 +226,7 @@ request/response bodies are buffered. Built with `cargo build --features
 wasm-vm`.
 
 See **[wasm-vm worker](docs/wasm-vm.md)** for the image pipeline, manifest, and
-console; `docs/unkernel-worker-feasibility.md` for the design.
+console; `docs/wasm-vm-architecture.md` for the architecture.
 
 ## Documentation
 

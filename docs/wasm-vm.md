@@ -3,7 +3,8 @@
 The **wasm-vm** worker boots an unkernel (Linux-in-WASM) guest inside a nano V8
 isolate and serves it over HTTP. Build with the `wasm-vm` cargo feature.
 
-Design: `docs/unkernel-worker-feasibility.md`. Status: `docs/wasm-vm-next-steps.md`.
+Architecture and internals: `docs/wasm-vm-architecture.md`. Runnable example:
+`examples/wasm-vm/`.
 
 Two modes, set by `wasm_vm.mode`:
 
@@ -47,38 +48,26 @@ virtio/vsock directly.
    `!Send` and lives on its worker thread for the guest's whole life (server
    mode: one resident guest reused across requests).
 
-## 1. Check your tools
+## Quickstart
+
+For the full runnable walkthrough (nginx container, step by step) see
+`examples/wasm-vm/`. In short:
 
 ```
-scripts/wasm-vm-doctor.sh [unkernel-package-dir]
-```
-
-Report-only (never installs). It checks node/npx (loader bundle), docker +
-`mkfs.erofs` (build a distro from an OCI image), and curl (download a prebuilt
-distro), and prints the exact install command for anything missing. None of
-these are needed to build or run nano itself.
-
-Build the binary once:
-
-```
+scripts/wasm-vm-doctor.sh [unkernel-package-dir]   # check build tools (report-only)
 cargo build --features wasm-vm --bin nano-rs
 ```
 
-## 2. The loader bundle (one-time)
+A wasm-vm needs two inputs, both produced at build time (nano needs none of these
+tools at run time):
 
-nano runs unkernel's loader as a classic script, so its ESM must be flattened to
-one IIFE. `build-wasm-vm-bundle.sh` does that with a pinned esbuild from an unpacked
-unkernel npm package (which carries `dist/unkernel.wasm` and `dist/web.mjs`):
+- **Loader bundle** — `scripts/build-wasm-vm-bundle.sh <unkernel-package-dir>
+  unkernel.bundle.fetch.js` flattens unkernel's loader (`dist/web.mjs`) into one
+  IIFE with a pinned esbuild. The canonical entry is `scripts/wasm-vm-bundle-entry.mjs`.
+- **Kernel wasm** — the package's `dist/unkernel.wasm`.
+- **Distro image** (optional) — see below.
 
-```
-scripts/build-wasm-vm-bundle.sh <unkernel-package-dir> unkernel.bundle.fetch.js
-```
-
-The entry it bundles is `scripts/wasm-vm-bundle-entry.mjs` (the canonical source —
-edit it there). The kernel wasm you point the manifest at is the package's
-`dist/unkernel.wasm`.
-
-## 3. A distro image (optional, for a real container)
+## Distro images
 
 Without a distro the guest is the base busybox shell. With one it boots a real
 userland (Alpine with `apk`, nginx, …). A distro is an erofs labelled `kwroot`
@@ -108,7 +97,7 @@ The image must be **arm64** and **busybox/alpine-based** (its init reads
 manifest `command` starts the workload. This boots a userland; it is not a full
 container runtime.
 
-## 4. The manifest
+## Manifest
 
 ```json
 {
@@ -145,20 +134,11 @@ Notes:
 - `eager_boot` boots at startup (logs the boot time) instead of on first request.
 - `/` inside a distro is a read-only overlay — write to `/tmp`.
 
-## 5. Run and reach it
+Run with `nano-rs run --config app.json`; reach it at the `server.port`
+(`curl -H 'Host: app.local' http://127.0.0.1:8100/`). On boot nano logs the image
+boot time: `resident wasm-vm image ready in <N> ms (distro)`.
 
-```
-nano-rs run --config app.json                       # boots eagerly; logs boot time
-curl -H 'Host: app.local' http://127.0.0.1:8100/    # -> hello
-```
-
-On boot nano logs the total image boot time, for monitoring/benchmarking:
-
-```
-resident wasm-vm image ready in 414 ms (distro)
-```
-
-## 6. Attach the console
+## Console
 
 ```
 nano-rs worker console app.local                 # read-only, watch output

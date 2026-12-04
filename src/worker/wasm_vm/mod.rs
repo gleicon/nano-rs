@@ -1,6 +1,6 @@
 //! Tab worker: boot an unkernel (Linux-in-WASM) guest inside a V8 isolate.
 //!
-//! A *tab* is a distinct worker profile (see docs/unkernel-worker-feasibility.md):
+//! A *tab* is a distinct worker profile (see docs/wasm-vm-architecture.md):
 //! it runs an untrusted OS guest, so it gets a larger, more exposed V8 surface
 //! than a regular JS worker and is therefore compiled only under the
 //! `wasm-vm` cargo feature (default off). Nothing here is reachable, or even

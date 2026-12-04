@@ -2,7 +2,7 @@
 //!
 //! A tab boots an unkernel (Linux-in-WASM) guest inside a bare V8 isolate, which
 //! lacks the Web globals the guest's loader touches. This prelude installs the
-//! minimal set traced during the spike (docs/unkernel-worker-feasibility.md
+//! minimal set traced during the spike (docs/wasm-vm-architecture.md
 //! §17.1b): the standard Web globals plus thin bridges to the Rust host
 //! functions (`__perfNow`, `__getRandom`, `__log`, `__setTimeout`,
 //! `__clearTimeout`) that `install_host_functions` binds first.
