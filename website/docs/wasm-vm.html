@@ -63,17 +63,17 @@
                 <ol class="space-y-6">
                     <li>
                         <div class="text-white font-medium mb-2">1. Build the binary with the feature</div>
-                        <div class="bg-slate-900 border border-slate-800 rounded-lg px-4 py-3"><pre class="text-sm text-slate-300">cargo build --features wasm-vm --bin nano-rs</pre></div>
+                        <div class="bg-slate-900 border border-slate-800 rounded-lg px-4 py-3 overflow-x-auto"><pre class="text-sm text-slate-300">cargo build --features wasm-vm --bin nano-rs</pre></div>
                     </li>
                     <li>
                         <div class="text-white font-medium mb-2">2. Build the loader bundle and fetch a distro</div>
-                        <div class="bg-slate-900 border border-slate-800 rounded-lg px-4 py-3"><pre class="text-sm text-slate-300">scripts/wasm-vm-setup.sh &lt;unkernel-package-dir&gt; alpine ./out
+                        <div class="bg-slate-900 border border-slate-800 rounded-lg px-4 py-3 overflow-x-auto"><pre class="text-sm text-slate-300">scripts/wasm-vm-setup.sh &lt;unkernel-package-dir&gt; alpine ./out
 # prints kernel / bundle / distro paths</pre></div>
                         <p class="text-slate-500 text-sm mt-2">Or build a distro from any arm64 OCI image: <code class="text-slate-300">scripts/build-distro-erofs.sh alpine:3.20 alpinedocker out/app.erofs</code> (needs docker + erofs-utils).</p>
                     </li>
                     <li>
                         <div class="text-white font-medium mb-2">3. Write a manifest</div>
-                        <div class="bg-slate-900 border border-slate-800 rounded-lg px-4 py-3"><pre class="text-sm text-slate-300">{
+                        <div class="bg-slate-900 border border-slate-800 rounded-lg px-4 py-3 overflow-x-auto"><pre class="text-sm text-slate-300">{
   "apps": [{
     "hostname": "app.local",
     "entrypoint": "",
@@ -93,13 +93,13 @@
                     </li>
                     <li>
                         <div class="text-white font-medium mb-2">4. Run and reach it</div>
-                        <div class="bg-slate-900 border border-slate-800 rounded-lg px-4 py-3"><pre class="text-sm text-slate-300">nano-rs run --config app.json
+                        <div class="bg-slate-900 border border-slate-800 rounded-lg px-4 py-3 overflow-x-auto"><pre class="text-sm text-slate-300">nano-rs run --config app.json
 # logs: resident wasm-vm image ready in &lt;N&gt; ms (distro)
 curl -H 'Host: app.local' http://127.0.0.1:8100/   # -&gt; hello</pre></div>
                     </li>
                     <li>
                         <div class="text-white font-medium mb-2">5. Attach the console (separate terminal)</div>
-                        <div class="bg-slate-900 border border-slate-800 rounded-lg px-4 py-3"><pre class="text-sm text-slate-300">nano-rs worker console app.local              # read-only
+                        <div class="bg-slate-900 border border-slate-800 rounded-lg px-4 py-3 overflow-x-auto"><pre class="text-sm text-slate-300">nano-rs worker console app.local              # read-only
 nano-rs worker console app.local --write --raw # interactive; detach Ctrl-]</pre></div>
                         <p class="text-slate-500 text-sm mt-2">In <code class="text-slate-300">--write</code> mode Ctrl-C reaches the guest; detach with Ctrl-]. Run the daemon and console in separate terminals.</p>
                     </li>
@@ -107,14 +107,8 @@ nano-rs worker console app.local --write --raw # interactive; detach Ctrl-]</pre
             </section>
 
             <section class="mb-10">
-                <h2 class="text-2xl font-bold text-white mb-4">Not supported (yet)</h2>
-                <ul class="space-y-2 text-slate-400">
-                    <li>&bull; Streaming request/response bodies and trailers &mdash; bodies are buffered end to end.</li>
-                    <li>&bull; <code class="text-slate-300">FROM scratch</code> / single-static-binary images &mdash; the distro build needs <code class="text-slate-300">/bin/sh</code> (would otherwise need a static pid1 baked in).</li>
-                    <li>&bull; Complex shell quoting in an image CMD (tokens are space-joined).</li>
-                    <li>&bull; Operator console requires <code class="text-slate-300">workers: 1</code> (it fans in/out per pool).</li>
-                    <li>&bull; Not a container runtime: no image layers at run time, no orchestration, no OCI CMD semantics beyond the injected pid1.</li>
-                </ul>
+                <h2 class="text-2xl font-bold text-white mb-4">Built on unkernel</h2>
+                <p class="text-slate-400">The guest is <a href="https://unkernel.dev" class="text-blue-400 hover:text-blue-300 underline" target="_blank">unkernel</a> (<a href="https://github.com/pithings/unkernel" class="text-blue-400 hover:text-blue-300 underline" target="_blank">github.com/pithings/unkernel</a>) &mdash; a real Linux kernel compiled to WebAssembly. nano loads the unkernel module and its JavaScript SDK (<code class="text-slate-300">createKernel</code>) in a V8 isolate, boots a guest, and reaches its HTTP server through <code class="text-slate-300">vm.fetch</code> over vsock. nano bundles no unkernel code: you supply the kernel wasm, loader bundle, and distro images from the unkernel release. unkernel is <code class="text-slate-300">MIT AND GPL-2.0-only</code> (SDK MIT; the kernel is GPL-2.0, Linux).</p>
             </section>
 
             <section class="mb-10">

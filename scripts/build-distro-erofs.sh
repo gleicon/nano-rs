@@ -86,11 +86,19 @@ if [[ ! -e "$ROOT/bin/sh" && ! -L "$ROOT/bin/sh" ]]; then
   exit 1
 fi
 
-# Compose the image's entrypoint + cmd (exec-form tokens, space-joined) from its
-# OCI config. Simple commands join cleanly; this is not a general shell quoter.
-IMAGE_CMD="$(docker inspect --format \
-  '{{range .Config.Entrypoint}}{{.}} {{end}}{{range .Config.Cmd}}{{.}} {{end}}' "$IMAGE" 2>/dev/null \
-  | sed 's/[[:space:]]*$//')"
+# Compose the image's command = Entrypoint + Cmd (OCI exec form) with proper
+# shell quoting via jq's @sh, so e.g. ["nginx","-g","daemon off;"] runs intact.
+# Fall back to a space-join when jq is absent (correct only for simple commands).
+if command -v jq >/dev/null 2>&1; then
+  IMAGE_CMD="$(docker inspect --format \
+    '{{json .Config.Entrypoint}}{{"\n"}}{{json .Config.Cmd}}' "$IMAGE" 2>/dev/null \
+    | jq -rs '((.[0] // []) + (.[1] // [])) | @sh')"
+else
+  IMAGE_CMD="$(docker inspect --format \
+    '{{range .Config.Entrypoint}}{{.}} {{end}}{{range .Config.Cmd}}{{.}} {{end}}' "$IMAGE" 2>/dev/null \
+    | sed 's/[[:space:]]*$//')"
+  echo "warning: jq not found; image cmd space-joined (install jq for correct quoting)" >&2
+fi
 
 mkdir -p "$ROOT/sbin"
 # Remove any existing /sbin/init first: it is often a symlink, and redirecting
@@ -103,6 +111,9 @@ rm -f "$ROOT/sbin/init"
   echo 'mount -t sysfs sysfs /sys 2>/dev/null'
   echo 'mount -t tmpfs tmpfs /tmp 2>/dev/null'
   echo 'mount -t tmpfs tmpfs /run 2>/dev/null'
+  echo '# bring up loopback: vm.fetch reaches the guest server over 127.0.0.1,'
+  echo '# and the base init that would do this is replaced by this pid1.'
+  echo 'ip link set lo up 2>/dev/null || ifconfig lo up 2>/dev/null || true'
   if [[ -n "$IMAGE_CMD" ]]; then
     echo '# image entrypoint/cmd from the OCI config, run in the background:'
     echo "( $IMAGE_CMD ) &"
@@ -122,6 +133,9 @@ echo "building erofs (label kwroot) ..." >&2
 rm -f "$OUT"
 # --all-root: the exported tree keeps container uids; map everything to root so
 # the image is self-consistent regardless of who runs mkfs.erofs.
-mkfs.erofs -L kwroot --all-root "$OUT" "$ROOT" >&2
+# -b 4096: the erofs block size must be <= the guest page size (4096), or the
+# unkernel kernel cannot mount it and silently falls back to the base shell.
+# mkfs.erofs otherwise defaults to the host page size (16384 on arm64 macOS).
+mkfs.erofs -b 4096 -L kwroot --all-root "$OUT" "$ROOT" >&2
 
 echo "wrote $OUT ($(wc -c < "$OUT") bytes) — distro '$NAME' from $IMAGE"

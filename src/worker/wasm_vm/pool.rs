@@ -396,10 +396,17 @@ fn serve_one(
     // the guest; the bundle's Headers appends them.
     let mut headers: Vec<(String, String)> = Vec::new();
     for (name, values) in request.headers().entries() {
+        // Drop the client's connection header; we force close below so the guest
+        // server (e.g. nginx with keep-alive) ends the response and vm.fetch
+        // completes instead of hanging on a kept-alive socket.
+        if name.eq_ignore_ascii_case("connection") {
+            continue;
+        }
         for value in values {
             headers.push((name.clone(), value.clone()));
         }
     }
+    headers.push(("connection".to_string(), "close".to_string()));
     let body = request.body().map(|b| b.to_vec());
     let outcome = guest.fetch(&method, &url, &headers, body.as_deref());
     // Reusable only if the fetch ran to completion with a real status. An
