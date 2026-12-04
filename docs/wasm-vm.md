@@ -1,15 +1,11 @@
 # wasm-vm worker: running a Linux container in nano
 
 The **wasm-vm** worker boots an unkernel (Linux-in-WASM) guest inside a nano V8
-isolate and serves it over HTTP — a worker *mode* for sandboxes and smarter
-workers. Built with the `wasm-vm` cargo feature. This guide is the operator
-how-to; `docs/unkernel-worker-feasibility.md` holds the design rationale;
-`docs/wasm-vm-next-steps.md` tracks status and open items.
+isolate and serves it over HTTP. Build with the `wasm-vm` cargo feature.
 
-> Lineage: previously named "tab worker"; `docs/unkernel-worker-feasibility.md`
-> retains that term.
+Design: `docs/unkernel-worker-feasibility.md`. Status: `docs/wasm-vm-next-steps.md`.
 
-Two modes, chosen by `wasm_vm.mode`:
+Two modes, set by `wasm_vm.mode`:
 
 - `exec` — each request boots a guest, runs the command, returns its output.
 - `server` — one guest stays resident per worker; each request is a single
@@ -173,15 +169,18 @@ Operational notes:
   aggregation-vs-derivative question for a loader over a stable API is a legal
   determination, out of scope for this document.
 
-## Limits (by design)
+## Limitations
 
-- Request and response bodies are buffered, not streamed — mainline nano's HTTP
-  model is buffered end to end, so a tab cannot usefully stream. No trailers.
-- The console is a single-worker feature (see above).
-- A whole kernel wasm and distro image are held in memory; size the heap
-  (`limits.memory_mb`) accordingly. A large distro (Debian ~78 MB) needs headroom.
-- Not a container runtime: no OCI CMD/entrypoint execution, no image layers at
-  run time, no orchestration. It boots a userland and serves HTTP.
+- Request and response bodies are buffered, not streamed (nano's HTTP model is
+  buffered end to end). No trailers.
+- The console requires `limits.workers = 1`.
+- The kernel wasm and distro image are held in memory; size `limits.memory_mb`
+  accordingly (a Debian distro is ~78 MB).
+- Not a container runtime: no image layers at run time, no orchestration. The
+  injected pid1 runs the image's entrypoint/cmd and boots a userland.
+- `FROM scratch` / single-static-binary images (no `/bin/sh`) are not supported.
+- Images are arm64 (the unkernel kernel is arm64); build distro images from arm64
+  image variants.
 
 ## Troubleshooting
 
