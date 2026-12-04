@@ -16,6 +16,37 @@ nano boots all of this with **no node and no docker at run time** — pure Rust 
 V8. The tools below are build-time only, for producing the two inputs a wasm-vm
 needs: the loader bundle and (optionally) a distro image.
 
+## How it works
+
+unkernel ships a JavaScript loader whose entry point is the async function
+`createKernel(options)`; it compiles and runs the kernel wasm and returns a `vm`
+handle. nano drives that SDK from Rust through V8 — it never touches
+virtio/vsock directly.
+
+1. `scripts/build-wasm-vm-bundle.sh` flattens unkernel's loader (`dist/web.mjs`)
+   into one IIFE that, run as a classic script in a V8 isolate, defines
+   `globalThis.createKernel` plus the minimal `Headers`/`Response`/`Request` and
+   WHATWG streams the fetch path needs.
+2. A wasm-vm worker (`src/worker/wasm_vm/`) creates a heap-capped V8 isolate,
+   installs host globals the SDK expects (`setTimeout`, `crypto.getRandomValues`,
+   `performance`, `TextEncoder`/`TextDecoder`, `navigator`, `queueMicrotask`,
+   `MessageChannel`), loads the bundle, and injects the kernel wasm (and the
+   distro erofs, if any) as global `ArrayBuffer`s.
+3. The boot script calls the SDK:
+   `const vm = await createKernel({ kernel: new Uint8Array(__wasm), distro })`,
+   where `distro` is a read-only in-memory `BlockDevice` over the injected erofs
+   bytes. Then `vm.onOutput(cb)` streams the guest console and `vm.write(cmd)`
+   runs the workload.
+4. Each request becomes `vm.fetch(url, { method, headers, body })` — HTTP into
+   the guest's server over unkernel's vsock — and the `Response` is read back as
+   bytes. The request body goes in as an `ArrayBuffer`, the response body comes
+   out as a `Uint8Array` (no base64).
+5. V8 has no event loop, so nano drives one itself (fire timers +
+   `pump_message_loop` + microtask checkpoint) until the SDK's async
+   `createKernel` / `vm.fetch` / `vm.exited` promises resolve. The isolate is
+   `!Send` and lives on its worker thread for the guest's whole life (server
+   mode: one resident guest reused across requests).
+
 ## 1. Check your tools
 
 ```

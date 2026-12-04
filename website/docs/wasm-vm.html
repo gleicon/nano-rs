@@ -52,8 +52,20 @@
                     <li>&bull; <span class="text-slate-200">server</span> &mdash; one resident guest per worker; each request is one <code class="text-slate-300">vm.fetch</code> into the guest's HTTP server over vsock.</li>
                     <li>&bull; Optional operator console over a 0600 Unix socket (read-only, or interactive raw-TTY).</li>
                     <li>&bull; Optional container rootfs mounted read-only as an erofs distro.</li>
-                    <li>&bull; Not a container runtime: no OCI CMD execution, no orchestration; request/response bodies are buffered.</li>
+                    <li>&bull; Not a full container runtime: no image layers at run time, no orchestration; request/response bodies are buffered.</li>
                 </ul>
+            </section>
+
+            <section class="mb-10">
+                <h2 class="text-2xl font-bold text-white mb-4">How it works</h2>
+                <p class="text-slate-400 mb-4">unkernel ships a JavaScript loader whose entry point is the async function <code class="text-slate-300">createKernel(options)</code>; it compiles and runs the kernel wasm and returns a <code class="text-slate-300">vm</code> handle. nano drives that SDK from Rust through V8 &mdash; it never touches virtio/vsock directly.</p>
+                <ol class="space-y-3 text-slate-400 list-decimal list-inside">
+                    <li>The loader (<code class="text-slate-300">dist/web.mjs</code>) is flattened into one IIFE that, run as a classic script in a V8 isolate, defines <code class="text-slate-300">globalThis.createKernel</code> plus minimal <code class="text-slate-300">Headers</code>/<code class="text-slate-300">Response</code>/<code class="text-slate-300">Request</code> and WHATWG streams.</li>
+                    <li>A worker creates a heap-capped V8 isolate, installs the host globals the SDK expects (<code class="text-slate-300">setTimeout</code>, <code class="text-slate-300">crypto.getRandomValues</code>, <code class="text-slate-300">performance</code>, <code class="text-slate-300">TextEncoder/Decoder</code>, …), and injects the kernel wasm (and distro erofs) as <code class="text-slate-300">ArrayBuffer</code>s.</li>
+                    <li>The boot script calls <code class="text-slate-300">await createKernel({ kernel, distro })</code>, where <code class="text-slate-300">distro</code> is a read-only in-memory <code class="text-slate-300">BlockDevice</code> over the injected erofs. Then <code class="text-slate-300">vm.onOutput(cb)</code> streams the console and <code class="text-slate-300">vm.write(cmd)</code> starts the workload.</li>
+                    <li>Each request is <code class="text-slate-300">vm.fetch(url, { method, headers, body })</code> &mdash; HTTP into the guest's server over unkernel's vsock. The request body goes in as an <code class="text-slate-300">ArrayBuffer</code>, the response comes back as a <code class="text-slate-300">Uint8Array</code> (no base64).</li>
+                    <li>V8 has no event loop, so nano drives one (timers + <code class="text-slate-300">pump_message_loop</code> + microtasks) until the SDK's async promises resolve. The isolate is <code class="text-slate-300">!Send</code> and lives on its worker thread; in server mode one resident guest is reused across requests.</li>
+                </ol>
             </section>
 
             <section class="mb-10">
