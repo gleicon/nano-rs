@@ -149,11 +149,14 @@ impl ResidentGuest {
         }
         super::host::reset_timers();
 
+        // Declared before the isolate so it outlives it (the isolate's
+        // near-heap-limit callback holds a pointer into this box); also keeps the
+        // early-return `?` paths below sound. Terminates the guest on heap
+        // exhaustion instead of letting V8 abort the process.
+        let heap_guard = super::HeapGuard::new(config.heap_limit_bytes);
         let params = v8::CreateParams::default().heap_limits(0, config.heap_limit_bytes);
         let mut isolate = v8::Isolate::new(params);
-        // Terminate the guest on heap exhaustion instead of letting V8 abort the
-        // process; persists for the resident guest's whole life.
-        let heap_guard = super::install_heap_guard(&mut isolate, config.heap_limit_bytes);
+        heap_guard.register(&mut isolate);
 
         // Total image boot time (kernel create + guest init to ready), logged for
         // monitoring/benchmarking.
