@@ -1,6 +1,8 @@
 # NANO Runtime Technical Documentation
 
-Version: v2.9.1  
+[![Latest release](https://img.shields.io/github/v/release/gleicon/nano-rs?sort=semver)](https://github.com/gleicon/nano-rs/releases/latest)
+
+Version: v2.9.2  
 Last Updated: 2026-12-04
 
 **wasm-vm worker** — boot a Linux-in-WASM guest in a V8 isolate and serve it over HTTP, with an operator console and a container rootfs. Boot + console:
