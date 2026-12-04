@@ -100,30 +100,31 @@ else
   echo "warning: jq not found; image cmd space-joined (install jq for correct quoting)" >&2
 fi
 
+# unkernel mounts the distro read-only under an overlay and runs the DISTRO's
+# /sbin/init. The guest agent kwbox and the kw tools (/usr/bin/kwbox,
+# /usr/lib/kw, /kw) live in the base layer and show through the overlay; they set
+# up networking and the vsock bridge that vm.fetch needs — but only if the
+# distro's /sbin/init is busybox-init reading an /etc/inittab that starts
+# `kwbox tty serve`. So point /sbin/init at busybox and install the kw inittab.
+# Requires busybox (alpine-based images: alpine, nginx:alpine, python:alpine, …).
+if [[ ! -e "$ROOT/bin/busybox" && ! -L "$ROOT/bin/busybox" ]]; then
+  echo "error: image has no /bin/busybox — use a busybox/alpine-based image (its init reads /etc/inittab)" >&2
+  exit 1
+fi
 mkdir -p "$ROOT/sbin"
-# Remove any existing /sbin/init first: it is often a symlink, and redirecting
-# into it would follow the link (writing an absolute host path) and fail.
-rm -f "$ROOT/sbin/init"
-{
-  echo '#!/bin/sh'
-  echo '# wasm-vm pid1: minimal init for an unkernel guest built from an OCI image.'
-  echo 'mount -t proc proc /proc 2>/dev/null'
-  echo 'mount -t sysfs sysfs /sys 2>/dev/null'
-  echo 'mount -t tmpfs tmpfs /tmp 2>/dev/null'
-  echo 'mount -t tmpfs tmpfs /run 2>/dev/null'
-  echo '# bring up loopback: vm.fetch reaches the guest server over 127.0.0.1,'
-  echo '# and the base init that would do this is replaced by this pid1.'
-  echo 'ip link set lo up 2>/dev/null || ifconfig lo up 2>/dev/null || true'
-  if [[ -n "$IMAGE_CMD" ]]; then
-    echo '# image entrypoint/cmd from the OCI config, run in the background:'
-    echo "( $IMAGE_CMD ) &"
-  fi
-  echo '# console shell on hvc0 so the operator console and the manifest command'
-  echo '# drive the guest; keeps pid1 alive (its exit would panic the kernel).'
-  echo 'exec /bin/sh'
-} > "$ROOT/sbin/init"
-chmod 0755 "$ROOT/sbin/init"
-echo "injected /sbin/init (pid1); image cmd: ${IMAGE_CMD:-<none>}" >&2
+rm -f "$ROOT/sbin/init" "$ROOT/init"
+ln -sf /bin/busybox "$ROOT/sbin/init"
+mkdir -p "$ROOT/etc"
+cat > "$ROOT/etc/inittab" <<'INITTAB'
+::sysinit:/usr/lib/kw/rc
+::sysinit:/usr/lib/kw/welcome
+::sysinit:/usr/lib/kw/net
+hvc0::respawn:/usr/bin/kwbox tty login
+::respawn:/usr/bin/kwbox tty serve
+::ctrlaltdel:/sbin/reboot
+::shutdown:/usr/lib/kw/shutdown
+INITTAB
+echo "set /sbin/init -> busybox + kw inittab; image cmd (start via manifest command): ${IMAGE_CMD:-<none>}" >&2
 
 # The distro marker unkernel reads for its name / overlay identity.
 mkdir -p "$ROOT/usr/lib"
