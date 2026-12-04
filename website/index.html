@@ -36,7 +36,7 @@
                     <a href="docs/compatibility.html" class="text-slate-400 hover:text-white transition">Compatibility</a>
                     <a href="docs/storage.html" class="text-slate-400 hover:text-white transition">Storage</a>
                     <a href="docs/wasm-vm.html" class="text-slate-400 hover:text-white transition">wasm-vm</a>
-                    <a href="https://github.com/nano-rs/nano-rs" class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded-lg transition">GitHub</a>
+                    <a href="https://github.com/gleicon/nano-rs" class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded-lg transition">GitHub</a>
                 </div>
             </div>
         </div>
@@ -55,7 +55,7 @@
                 <div class="flex flex-wrap gap-4">
                     <a href="docs/quickstart.html" class="bg-blue-600 hover:bg-blue-500 text-white px-8 py-3 rounded-lg font-semibold transition">Get Started</a>
                     <a href="docs/wasm-vm.html" class="bg-slate-800 hover:bg-slate-700 text-white px-8 py-3 rounded-lg font-semibold transition">wasm-vm</a>
-                    <a href="https://github.com/nano-rs/nano-rs" class="bg-slate-800 hover:bg-slate-700 text-white px-8 py-3 rounded-lg font-semibold transition">GitHub</a>
+                    <a href="https://github.com/gleicon/nano-rs" class="bg-slate-800 hover:bg-slate-700 text-white px-8 py-3 rounded-lg font-semibold transition">GitHub</a>
                 </div>
             </div>
         </div>
@@ -73,41 +73,41 @@
                     <div class="w-12 h-12 bg-blue-500/20 rounded-lg flex items-center justify-center mb-4">
                         <span class="text-blue-400 font-mono text-xl">🐧</span>
                     </div>
-                    <h3 class="text-lg font-semibold text-white mb-2">wasm-vm worker <span class="text-xs bg-blue-500/20 text-blue-400 px-2 py-0.5 rounded ml-1">v2.9.0</span></h3>
-                    <p class="text-slate-400 text-sm">Boot a Linux-in-WASM guest in a V8 isolate and serve it over HTTP. Build a distro from any arm64 OCI image; attach an operator console. Sandboxes and non-JS workers.</p>
+                    <h3 class="text-lg font-semibold text-white mb-2">wasm-vm worker</h3>
+                    <p class="text-slate-400 text-sm">Boot a Linux-in-WASM guest in a V8 isolate and serve it over HTTP (<code class="text-blue-400">vm.fetch</code>). Build a distro from an arm64 OCI image; attach an operator console.</p>
                     <a href="docs/wasm-vm.html" class="inline-block mt-3 text-xs text-blue-400 hover:text-blue-300 transition">Learn more →</a>
-                </div>
-
-                <div class="bg-slate-800/50 border border-slate-700 rounded-xl p-6 hover:border-green-500 transition">
-                    <div class="w-12 h-12 bg-green-500/20 rounded-lg flex items-center justify-center mb-4">
-                        <span class="text-green-400 font-mono text-xl">⚡</span>
-                    </div>
-                    <h3 class="text-lg font-semibold text-white mb-2">Precompiled Bytecode</h3>
-                    <p class="text-slate-400 text-sm">Slivers carry V8 bytecode built at pack time, so the first request skips JavaScript parse and compile.</p>
-                </div>
-
-                <div class="bg-slate-800/50 border border-slate-700 rounded-xl p-6 hover:border-purple-500 transition">
-                    <div class="w-12 h-12 bg-purple-500/20 rounded-lg flex items-center justify-center mb-4">
-                        <span class="text-purple-400 font-mono text-xl">🔒</span>
-                    </div>
-                    <h3 class="text-lg font-semibold text-white mb-2">Multi-tenant Isolation</h3>
-                    <p class="text-slate-400 text-sm">One OS process hosts many isolated apps in separate V8 isolates, with per-request CPU and per-isolate memory limits enforced by termination.</p>
                 </div>
 
                 <div class="bg-slate-800/50 border border-slate-700 rounded-xl p-6 hover:border-cyan-500 transition">
                     <div class="w-12 h-12 bg-cyan-500/20 rounded-lg flex items-center justify-center mb-4">
-                        <span class="text-cyan-400 font-mono text-xl">W</span>
+                        <span class="text-cyan-400 font-mono text-xl">JS</span>
                     </div>
-                    <h3 class="text-lg font-semibold text-white mb-2"><a href="https://wintertc.org/" class="hover:text-blue-400 transition" target="_blank">WinterTC</a> Compatible</h3>
-                    <p class="text-slate-400 text-sm">fetch(), Request/Response/Headers, URL, streams, TextEncoder/Decoder, and WebCrypto (<code class="text-cyan-400">crypto.subtle</code>) per spec.</p>
+                    <h3 class="text-lg font-semibold text-white mb-2">JavaScript workers</h3>
+                    <p class="text-slate-400 text-sm">Request handlers on V8 isolates, <a href="https://wintertc.org/" class="text-cyan-400 hover:text-cyan-300" target="_blank">WinterTC</a> APIs: <code class="text-cyan-400">fetch</code>, Request/Response/Headers, URL, streams, <code class="text-cyan-400">crypto.subtle</code>.</p>
+                </div>
+
+                <div class="bg-slate-800/50 border border-slate-700 rounded-xl p-6 hover:border-purple-500 transition">
+                    <div class="w-12 h-12 bg-purple-500/20 rounded-lg flex items-center justify-center mb-4">
+                        <span class="text-purple-400 font-mono text-xl">W</span>
+                    </div>
+                    <h3 class="text-lg font-semibold text-white mb-2">WebAssembly</h3>
+                    <p class="text-slate-400 text-sm">Run WebAssembly modules on the V8 engine, source-hash cached. JS and WASM workers side by side in one process.</p>
                 </div>
 
                 <div class="bg-slate-800/50 border border-slate-700 rounded-xl p-6 hover:border-red-500 transition">
                     <div class="w-12 h-12 bg-red-500/20 rounded-lg flex items-center justify-center mb-4">
                         <span class="text-red-400 font-mono text-xl">S</span>
                     </div>
-                    <h3 class="text-lg font-semibold text-white mb-2">Sliver Bundles</h3>
-                    <p class="text-slate-400 text-sm">Portable tar bundles: app files + precompiled bytecode. Deploy once, run anywhere. Zero-downtime hot-swap on SIGHUP.</p>
+                    <h3 class="text-lg font-semibold text-white mb-2">Sliver bundles</h3>
+                    <p class="text-slate-400 text-sm">Portable tar bundles: app files + V8 bytecode built at pack time, so the first request skips parse/compile. Zero-downtime hot-swap on SIGHUP.</p>
+                </div>
+
+                <div class="bg-slate-800/50 border border-slate-700 rounded-xl p-6 hover:border-green-500 transition">
+                    <div class="w-12 h-12 bg-green-500/20 rounded-lg flex items-center justify-center mb-4">
+                        <span class="text-green-400 font-mono text-xl">🔒</span>
+                    </div>
+                    <h3 class="text-lg font-semibold text-white mb-2">Multi-tenant isolation</h3>
+                    <p class="text-slate-400 text-sm">Many apps in one OS process, each in its own V8 isolate, with per-request CPU and per-isolate memory limits enforced by termination.</p>
                 </div>
 
                 <div class="bg-slate-800/50 border border-slate-700 rounded-xl p-6 hover:border-teal-500 transition">
@@ -115,7 +115,7 @@
                         <span class="text-teal-400 font-mono text-xl">⇄</span>
                     </div>
                     <h3 class="text-lg font-semibold text-white mb-2">WebSocket</h3>
-                    <p class="text-slate-400 text-sm">WebSocketPair API compatible with Cloudflare Workers. Per-connection V8 isolate with CPU/memory enforcement per frame.</p>
+                    <p class="text-slate-400 text-sm">WebSocketPair API, Cloudflare Workers compatible. Per-connection V8 isolate with CPU/memory enforcement per frame.</p>
                     <a href="docs/websocket.html" class="inline-block mt-3 text-xs text-teal-400 hover:text-teal-300 transition">Learn more →</a>
                 </div>
 
@@ -126,23 +126,6 @@
                     <h3 class="text-lg font-semibold text-white mb-2">Storage <span class="text-xs bg-emerald-500/20 text-emerald-400 px-2 py-0.5 rounded ml-1">nano:kv</span></h3>
                     <p class="text-slate-400 text-sm">Per-app persistent key-value store, hostname-namespaced, zero config — plus a drop-in <code class="text-emerald-400">localStorage</code> shim backed by it.</p>
                     <a href="docs/storage.html" class="inline-block mt-3 text-xs text-emerald-400 hover:text-emerald-300 transition">API reference →</a>
-                </div>
-
-                <div class="bg-slate-800/50 border border-slate-700 rounded-xl p-6 hover:border-amber-500 transition">
-                    <div class="w-12 h-12 bg-amber-500/20 rounded-lg flex items-center justify-center mb-4">
-                        <span class="text-amber-400 font-mono text-xl">⇆</span>
-                    </div>
-                    <h3 class="text-lg font-semibold text-white mb-2">Compatibility</h3>
-                    <p class="text-slate-400 text-sm">Cloudflare Workers patterns, Node.js built-ins (<code class="text-amber-400">path</code>, <code class="text-amber-400">buffer</code>, <code class="text-amber-400">process.env</code>), V8 WebAssembly, and Google Apps Script (<code class="text-amber-400">nano:gas</code>).</p>
-                    <a href="docs/compatibility.html" class="inline-block mt-3 text-xs text-amber-400 hover:text-amber-300 transition">Compatibility matrix →</a>
-                </div>
-
-                <div class="bg-slate-800/50 border border-slate-700 rounded-xl p-6 hover:border-pink-500 transition">
-                    <div class="w-12 h-12 bg-pink-500/20 rounded-lg flex items-center justify-center mb-4">
-                        <span class="text-pink-400 font-mono text-xl">P</span>
-                    </div>
-                    <h3 class="text-lg font-semibold text-white mb-2">Per-Tenant Metrics</h3>
-                    <p class="text-slate-400 text-sm">Automatic per-hostname metrics in Prometheus exposition format at <code class="text-pink-400">/_admin/metrics</code>.</p>
                 </div>
             </div>
         </div>
@@ -249,7 +232,7 @@ await localStorage.setItem('theme', 'dark');</pre>
                 <div>
                     <h4 class="text-white font-semibold mb-4">Resources</h4>
                     <ul class="space-y-2 text-sm text-slate-400">
-                        <li><a href="https://github.com/nano-rs/nano-rs" class="hover:text-white transition">GitHub</a></li>
+                        <li><a href="https://github.com/gleicon/nano-rs" class="hover:text-white transition">GitHub</a></li>
                         <li><a href="CHANGELOG.md" class="hover:text-white transition">Changelog</a></li>
                         <li><a href="STATUS.md" class="hover:text-white transition">Status</a></li>
                     </ul>
@@ -257,8 +240,8 @@ await localStorage.setItem('theme', 'dark');</pre>
                 <div>
                     <h4 class="text-white font-semibold mb-4">Community</h4>
                     <ul class="space-y-2 text-sm text-slate-400">
-                        <li><a href="https://github.com/nano-rs/nano-rs/issues" class="hover:text-white transition">Issues</a></li>
-                        <li><a href="https://github.com/nano-rs/nano-rs/discussions" class="hover:text-white transition">Discussions</a></li>
+                        <li><a href="https://github.com/gleicon/nano-rs/issues" class="hover:text-white transition">Issues</a></li>
+                        <li><a href="https://github.com/gleicon/nano-rs/discussions" class="hover:text-white transition">Discussions</a></li>
                     </ul>
                 </div>
                 <div>
