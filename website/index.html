@@ -3,8 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>NANO - Multi-tenant JavaScript Edge Runtime</title>
-    <meta name="description" content="NANO is a multi-tenant JavaScript edge runtime using V8 isolates, with portable sliver bundles, precompiled bytecode, and zero-downtime hot-swap.">
+    <title>NANO - Worker, Agent and Linux Edge Runtime</title>
+    <meta name="description" content="NANO is an edge runtime: JavaScript workers on V8 isolates, agent workloads, and a wasm-vm worker that boots Linux-in-WASM guests. Portable sliver bundles, zero-downtime hot-swap, WinterTC compatible.">
     
     <script src="https://cdn.tailwindcss.com"></script>
     
@@ -46,11 +46,11 @@
         <div class="max-w-7xl mx-auto">
             <div class="max-w-3xl">
                 <h1 class="text-5xl md:text-6xl font-bold text-white mb-6 leading-tight">
-                    Multi-tenant JavaScript<br/>
+                    Worker, Agent and Linux<br/>
                     <span class="text-blue-500">Edge Runtime</span>
                 </h1>
                 <p class="text-xl text-slate-400 mb-8 leading-relaxed">
-                    One OS process. Many isolated apps on V8 isolates. Portable sliver bundles with precompiled bytecode and zero-downtime hot-swap. <a href="https://wintertc.org/" class="text-blue-400 hover:text-blue-300 underline" target="_blank">WinterTC</a> compatible.
+                    One OS process. JavaScript workers on V8 isolates, agent workloads, and a <a href="docs/wasm-vm.html" class="text-blue-400 hover:text-blue-300 underline">wasm-vm</a> worker that boots Linux-in-WASM guests. Portable sliver bundles, zero-downtime hot-swap, <a href="https://wintertc.org/" class="text-blue-400 hover:text-blue-300 underline" target="_blank">WinterTC</a> compatible.
                 </p>
                 <div class="flex flex-wrap gap-4 mb-12">
                     <a href="docs/quickstart.html" class="bg-blue-600 hover:bg-blue-500 text-white px-8 py-3 rounded-lg font-semibold transition">Get Started</a>
@@ -66,7 +66,7 @@
                         <div class="text-slate-500">Test Pass</div>
                     </div>
                     <div>
-                        <div class="text-3xl font-bold text-purple-500 font-mono">v2.8.1</div>
+                        <div class="text-3xl font-bold text-purple-500 font-mono">v2.9.0</div>
                         <div class="text-slate-500">Current</div>
                     </div>
                 </div>
@@ -78,72 +78,41 @@
         <div class="max-w-7xl mx-auto">
             <div class="text-center mb-16">
                 <h2 class="text-3xl md:text-4xl font-bold text-white mb-4">Features</h2>
-                <p class="text-lg text-slate-400 max-w-2xl mx-auto">Production-ready edge runtime with comprehensive API support</p>
+                <p class="text-lg text-slate-400 max-w-2xl mx-auto">JavaScript workers, Linux-in-WASM guests, and portable deploys in one process</p>
             </div>
             
             <div class="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
-                <div class="bg-slate-800/50 border border-slate-700 rounded-xl p-6 hover:border-blue-500 transition">
+                <div class="bg-slate-800/50 border border-blue-500/50 rounded-xl p-6 hover:border-blue-500 transition">
                     <div class="w-12 h-12 bg-blue-500/20 rounded-lg flex items-center justify-center mb-4">
-                        <span class="text-blue-400 font-mono text-xl">⚡</span>
+                        <span class="text-blue-400 font-mono text-xl">🐧</span>
+                    </div>
+                    <h3 class="text-lg font-semibold text-white mb-2">wasm-vm worker <span class="text-xs bg-blue-500/20 text-blue-400 px-2 py-0.5 rounded ml-1">v2.9.0</span></h3>
+                    <p class="text-slate-400 text-sm">Boot a Linux-in-WASM guest in a V8 isolate and serve it over HTTP. Build a distro from any arm64 OCI image; attach an operator console. Sandboxes and non-JS workers.</p>
+                    <a href="docs/wasm-vm.html" class="inline-block mt-3 text-xs text-blue-400 hover:text-blue-300 transition">Learn more →</a>
+                </div>
+
+                <div class="bg-slate-800/50 border border-slate-700 rounded-xl p-6 hover:border-green-500 transition">
+                    <div class="w-12 h-12 bg-green-500/20 rounded-lg flex items-center justify-center mb-4">
+                        <span class="text-green-400 font-mono text-xl">⚡</span>
                     </div>
                     <h3 class="text-lg font-semibold text-white mb-2">Precompiled Bytecode</h3>
                     <p class="text-slate-400 text-sm">Slivers carry V8 bytecode built at pack time, so the first request skips JavaScript parse and compile.</p>
                 </div>
-                
-                <div class="bg-slate-800/50 border border-slate-700 rounded-xl p-6 hover:border-green-500 transition">
-                    <div class="w-12 h-12 bg-green-500/20 rounded-lg flex items-center justify-center mb-4">
-                        <span class="text-green-400 font-mono text-xl">🔒</span>
-                    </div>
-                    <h3 class="text-lg font-semibold text-white mb-2">Multi-tenant Isolation</h3>
-                    <p class="text-slate-400 text-sm">One OS process hosts many isolated apps in separate V8 isolates with strong per-app boundaries.</p>
-                </div>
-                
+
                 <div class="bg-slate-800/50 border border-slate-700 rounded-xl p-6 hover:border-purple-500 transition">
                     <div class="w-12 h-12 bg-purple-500/20 rounded-lg flex items-center justify-center mb-4">
-                        <span class="text-purple-400 font-mono text-xl">W</span>
+                        <span class="text-purple-400 font-mono text-xl">🔒</span>
                     </div>
-                    <h3 class="text-lg font-semibold text-white mb-2"><a href="https://wintertc.org/" class="hover:text-blue-400 transition" target="_blank">WinterTC</a> Compatible</h3>
-                    <p class="text-slate-400 text-sm">Full fetch(), Request, Response, Headers, URL, TextEncoder, TextDecoder support per WinterTC spec.</p>
-                </div>
-
-                <div class="bg-slate-800/50 border border-slate-700 rounded-xl p-6 hover:border-yellow-500 transition">
-                    <div class="w-12 h-12 bg-yellow-500/20 rounded-lg flex items-center justify-center mb-4">
-                        <span class="text-yellow-400 font-mono text-xl">⏱</span>
-                    </div>
-                    <h3 class="text-lg font-semibold text-white mb-2">CPU Time Limits</h3>
-                    <p class="text-slate-400 text-sm">Configurable per-request CPU limits with timer-based termination. Prevents infinite loops and resource exhaustion.</p>
-                </div>
-
-                <div class="bg-slate-800/50 border border-slate-700 rounded-xl p-6 hover:border-orange-500 transition">
-                    <div class="w-12 h-12 bg-orange-500/20 rounded-lg flex items-center justify-center mb-4">
-                        <span class="text-orange-400 font-mono text-xl">⚙</span>
-                    </div>
-                    <h3 class="text-lg font-semibold text-white mb-2">Memory Management</h3>
-                    <p class="text-slate-400 text-sm">Per-isolate memory limits with LRU eviction and soft termination. 4-tier pressure monitoring prevents OOM conditions.</p>
+                    <h3 class="text-lg font-semibold text-white mb-2">Multi-tenant Isolation</h3>
+                    <p class="text-slate-400 text-sm">One OS process hosts many isolated apps in separate V8 isolates, with per-request CPU and per-isolate memory limits enforced by termination.</p>
                 </div>
 
                 <div class="bg-slate-800/50 border border-slate-700 rounded-xl p-6 hover:border-cyan-500 transition">
                     <div class="w-12 h-12 bg-cyan-500/20 rounded-lg flex items-center justify-center mb-4">
-                        <span class="text-cyan-400 font-mono text-xl">P</span>
+                        <span class="text-cyan-400 font-mono text-xl">W</span>
                     </div>
-                    <h3 class="text-lg font-semibold text-white mb-2">Per-Tenant Metrics</h3>
-                    <p class="text-slate-400 text-sm">Automatic metrics collection per hostname. Prometheus exposition format at /_admin/metrics endpoint.</p>
-                </div>
-
-                <div class="bg-slate-800/50 border border-slate-700 rounded-xl p-6 hover:border-pink-500 transition">
-                    <div class="w-12 h-12 bg-pink-500/20 rounded-lg flex items-center justify-center mb-4">
-                        <span class="text-pink-400 font-mono text-xl">W</span>
-                    </div>
-                    <h3 class="text-lg font-semibold text-white mb-2">WebAssembly Support</h3>
-                    <p class="text-slate-400 text-sm">V8 built-in WASM engine for executing binary modules. Source hash caching for integrity verification.</p>
-                </div>
-
-                <div class="bg-slate-800/50 border border-slate-700 rounded-xl p-6 hover:border-indigo-500 transition">
-                    <div class="w-12 h-12 bg-indigo-500/20 rounded-lg flex items-center justify-center mb-4">
-                        <span class="text-indigo-400 font-mono text-xl">🔐</span>
-                    </div>
-                    <h3 class="text-lg font-semibold text-white mb-2">WebCrypto API</h3>
-                    <p class="text-slate-400 text-sm">Full crypto.subtle implementation: AES-GCM, HMAC, SHA-256/384/512, PBKDF2. JWK key import/export.</p>
+                    <h3 class="text-lg font-semibold text-white mb-2"><a href="https://wintertc.org/" class="hover:text-blue-400 transition" target="_blank">WinterTC</a> Compatible</h3>
+                    <p class="text-slate-400 text-sm">fetch(), Request/Response/Headers, URL, streams, TextEncoder/Decoder, and WebCrypto (<code class="text-cyan-400">crypto.subtle</code>) per spec.</p>
                 </div>
 
                 <div class="bg-slate-800/50 border border-slate-700 rounded-xl p-6 hover:border-red-500 transition">
@@ -158,7 +127,7 @@
                     <div class="w-12 h-12 bg-teal-500/20 rounded-lg flex items-center justify-center mb-4">
                         <span class="text-teal-400 font-mono text-xl">⇄</span>
                     </div>
-                    <h3 class="text-lg font-semibold text-white mb-2">WebSocket Support <span class="text-xs bg-teal-500/20 text-teal-400 px-2 py-0.5 rounded ml-1">v2.3.0</span></h3>
+                    <h3 class="text-lg font-semibold text-white mb-2">WebSocket</h3>
                     <p class="text-slate-400 text-sm">WebSocketPair API compatible with Cloudflare Workers. Per-connection V8 isolate with CPU/memory enforcement per frame.</p>
                     <a href="docs/websocket.html" class="inline-block mt-3 text-xs text-teal-400 hover:text-teal-300 transition">Learn more →</a>
                 </div>
@@ -167,36 +136,26 @@
                     <div class="w-12 h-12 bg-emerald-500/20 rounded-lg flex items-center justify-center mb-4">
                         <span class="text-emerald-400 font-mono text-xl">⬡</span>
                     </div>
-                    <h3 class="text-lg font-semibold text-white mb-2">Persistent KV Storage <span class="text-xs bg-emerald-500/20 text-emerald-400 px-2 py-0.5 rounded ml-1">nano:kv</span></h3>
-                    <p class="text-slate-400 text-sm">EdgeStore-backed key-value store per app. Hostname-namespaced, zero config. JSON helpers, named namespaces, prefix listing. <code class="text-emerald-400">import { kv, openKV } from 'nano:kv'</code></p>
-                    <a href="docs/storage.html#kv" class="inline-block mt-3 text-xs text-emerald-400 hover:text-emerald-300 transition">API reference →</a>
-                </div>
-
-                <div class="bg-slate-800/50 border border-slate-700 rounded-xl p-6 hover:border-purple-500 transition">
-                    <div class="w-12 h-12 bg-purple-500/20 rounded-lg flex items-center justify-center mb-4">
-                        <span class="text-purple-400 font-mono text-xl">⬡</span>
-                    </div>
-                    <h3 class="text-lg font-semibold text-white mb-2">localStorage <span class="text-xs bg-purple-500/20 text-purple-400 px-2 py-0.5 rounded ml-1">shim</span></h3>
-                    <p class="text-slate-400 text-sm">Drop-in browser <code class="text-purple-400">localStorage</code> API backed by <code class="text-purple-400">nano:kv</code>. Front-end code and Cloudflare Workers patterns using <code class="text-purple-400">localStorage.*</code> run unchanged — no rewrite needed.</p>
-                    <a href="docs/storage.html#localstorage" class="inline-block mt-3 text-xs text-purple-400 hover:text-purple-300 transition">API reference →</a>
+                    <h3 class="text-lg font-semibold text-white mb-2">Storage <span class="text-xs bg-emerald-500/20 text-emerald-400 px-2 py-0.5 rounded ml-1">nano:kv</span></h3>
+                    <p class="text-slate-400 text-sm">Per-app persistent key-value store, hostname-namespaced, zero config — plus a drop-in <code class="text-emerald-400">localStorage</code> shim backed by it.</p>
+                    <a href="docs/storage.html" class="inline-block mt-3 text-xs text-emerald-400 hover:text-emerald-300 transition">API reference →</a>
                 </div>
 
                 <div class="bg-slate-800/50 border border-slate-700 rounded-xl p-6 hover:border-amber-500 transition">
                     <div class="w-12 h-12 bg-amber-500/20 rounded-lg flex items-center justify-center mb-4">
-                        <span class="text-amber-400 font-mono text-xl">⬡</span>
+                        <span class="text-amber-400 font-mono text-xl">⇆</span>
                     </div>
-                    <h3 class="text-lg font-semibold text-white mb-2">Node.js &amp; Browser APIs</h3>
-                    <p class="text-slate-400 text-sm"><code class="text-amber-400">require('path')</code>, <code class="text-amber-400">require('buffer')</code>, <code class="text-amber-400">require('assert')</code>, <code class="text-amber-400">process.env</code>, <code class="text-amber-400">btoa</code>/<code class="text-amber-400">atob</code> — common npm packages work without a bundler shim.</p>
+                    <h3 class="text-lg font-semibold text-white mb-2">Compatibility</h3>
+                    <p class="text-slate-400 text-sm">Cloudflare Workers patterns, Node.js built-ins (<code class="text-amber-400">path</code>, <code class="text-amber-400">buffer</code>, <code class="text-amber-400">process.env</code>), V8 WebAssembly, and Google Apps Script (<code class="text-amber-400">nano:gas</code>).</p>
                     <a href="docs/compatibility.html" class="inline-block mt-3 text-xs text-amber-400 hover:text-amber-300 transition">Compatibility matrix →</a>
                 </div>
 
-                <div class="bg-slate-800/50 border border-slate-700 rounded-xl p-6 hover:border-green-500 transition">
-                    <div class="w-12 h-12 bg-green-500/20 rounded-lg flex items-center justify-center mb-4">
-                        <span class="text-green-400 font-mono text-xl">G</span>
+                <div class="bg-slate-800/50 border border-slate-700 rounded-xl p-6 hover:border-pink-500 transition">
+                    <div class="w-12 h-12 bg-pink-500/20 rounded-lg flex items-center justify-center mb-4">
+                        <span class="text-pink-400 font-mono text-xl">P</span>
                     </div>
-                    <h3 class="text-lg font-semibold text-white mb-2">Google Apps Script <span class="text-xs bg-green-500/20 text-green-400 px-2 py-0.5 rounded ml-1">nano:gas</span></h3>
-                    <p class="text-slate-400 text-sm">Run <code class="text-green-400">.gs</code> files unchanged on nano-rs. <code class="text-green-400">SpreadsheetApp</code>, <code class="text-green-400">DriveApp</code>, <code class="text-green-400">PropertiesService</code>, <code class="text-green-400">Logger</code> and more — backed by a service account.</p>
-                    <a href="docs/compatibility.html#gas" class="inline-block mt-3 text-xs text-green-400 hover:text-green-300 transition">GAS reference →</a>
+                    <h3 class="text-lg font-semibold text-white mb-2">Per-Tenant Metrics</h3>
+                    <p class="text-slate-400 text-sm">Automatic per-hostname metrics in Prometheus exposition format at <code class="text-pink-400">/_admin/metrics</code>.</p>
                 </div>
             </div>
         </div>

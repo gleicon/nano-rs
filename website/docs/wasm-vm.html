@@ -107,6 +107,17 @@ nano-rs worker console app.local --write --raw # interactive; detach Ctrl-]</pre
             </section>
 
             <section class="mb-10">
+                <h2 class="text-2xl font-bold text-white mb-4">Not supported (yet)</h2>
+                <ul class="space-y-2 text-slate-400">
+                    <li>&bull; Streaming request/response bodies and trailers &mdash; bodies are buffered end to end.</li>
+                    <li>&bull; <code class="text-slate-300">FROM scratch</code> / single-static-binary images &mdash; the distro build needs <code class="text-slate-300">/bin/sh</code> (would otherwise need a static pid1 baked in).</li>
+                    <li>&bull; Non-arm64 images; complex shell quoting in an image CMD (tokens are space-joined).</li>
+                    <li>&bull; Operator console requires <code class="text-slate-300">workers: 1</code> (it fans in/out per pool).</li>
+                    <li>&bull; Not a container runtime: no image layers at run time, no orchestration, no OCI CMD semantics beyond the injected pid1.</li>
+                </ul>
+            </section>
+
+            <section class="mb-10">
                 <h2 class="text-2xl font-bold text-white mb-4">Reference</h2>
                 <p class="text-slate-400">Operator guide, image pipeline, licensing, and limits: <a href="https://github.com/nano-rs/nano-rs/blob/main/docs/wasm-vm.md" class="text-blue-400 hover:text-blue-300 underline">docs/wasm-vm.md</a>. Design: <a href="https://github.com/nano-rs/nano-rs/blob/main/docs/unkernel-worker-feasibility.md" class="text-blue-400 hover:text-blue-300 underline">docs/unkernel-worker-feasibility.md</a>. Status and open items: <a href="https://github.com/nano-rs/nano-rs/blob/main/docs/wasm-vm-next-steps.md" class="text-blue-400 hover:text-blue-300 underline">docs/wasm-vm-next-steps.md</a>.</p>
             </section>
