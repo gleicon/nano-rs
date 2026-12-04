@@ -155,7 +155,7 @@ curl -H 'Host: app.local' http://127.0.0.1:8100/    # -> hello
 On boot nano logs the total image boot time, for monitoring/benchmarking:
 
 ```
-resident tab image ready in 414 ms (distro)
+resident wasm-vm image ready in 414 ms (distro)
 ```
 
 ## 6. Attach the console
@@ -210,9 +210,9 @@ Operational notes:
   buffered end to end). No trailers.
 - The console requires `limits.workers = 1`.
 - The kernel wasm and distro image are held in memory; size `limits.memory_mb`
-  accordingly (a Debian distro is ~78 MB).
+  accordingly (an nginx:alpine distro is ~60 MB).
 - Not a container runtime: no image layers at run time, no orchestration. The
-  injected pid1 runs the image's entrypoint/cmd and boots a userland.
+  manifest `command` runs the image's entrypoint/cmd and boots a userland.
 - Images must be arm64 and busybox/alpine-based (the distro init reads
   `/etc/inittab`). `FROM scratch` and non-busybox (systemd/sysvinit) images are
   not supported.
@@ -223,7 +223,7 @@ Operational notes:
   exceeds the Unix `sun_path` limit (~100 chars). Set it to a short path.
 - **`… not owned by the current user`** — the socket or its dir is owned by
   another uid; the console refuses it. Remove the stale dir or fix ownership.
-- **Can't type into the console** — pass `--write`, and the tab must have
+- **Can't type into the console** — pass `--write`, and the wasm-vm app must have
   `console_allow_write: true`. Press Enter in cooked (non-`--write`) mode.
 - **Garbled escapes like `[33m`** — the output sanitizer stripped ESC; use
   `--raw` for a trusted guest to see colors.

@@ -258,7 +258,7 @@ fn run_boot<T>(
     let completed =
         drive_event_loop(&mut cs, &platform, deadline, config.boot_timeout_ms) && !heap_guard.tripped();
     tracing::info!(
-        "exec tab image ran in {} ms ({})",
+        "exec wasm-vm image ran in {} ms ({})",
         boot_start.elapsed().as_millis(),
         if distro_erofs.is_some() { "distro" } else { "base shell" }
     );

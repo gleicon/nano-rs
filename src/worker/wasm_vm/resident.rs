@@ -172,7 +172,7 @@ impl ResidentGuest {
         }
         let boot_ms = boot_start.elapsed().as_millis();
         tracing::info!(
-            "resident tab image ready in {} ms ({})",
+            "resident wasm-vm image ready in {} ms ({})",
             boot_ms,
             if distro_erofs.is_some() { "distro" } else { "base shell" }
         );
