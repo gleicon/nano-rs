@@ -268,6 +268,10 @@ impl WorkerPool {
             AppSource::Static { .. } => {
                 panic!("Static sources should not create WorkerPool - use StaticPool instead");
             }
+            #[cfg(feature = "wasm-vm")]
+            AppSource::WasmVm { .. } => {
+                panic!("Tab sources should not create WorkerPool - use WasmVmPool instead");
+            }
         };
 
         Self::with_source_and_backend(hostname, worker_count, memory_limit_mb, vfs_backend, source)
@@ -318,6 +322,11 @@ impl WorkerPool {
 
         if source.is_static() {
             panic!("Static sources should not create WorkerPool - use StaticPool instead");
+        }
+
+        #[cfg(feature = "wasm-vm")]
+        if source.is_wasm_vm() {
+            panic!("Tab sources should not create WorkerPool - use WasmVmPool instead");
         }
 
         let hostname_for_workers = hostname.clone();

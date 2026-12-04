@@ -747,6 +747,8 @@ mod tests {
                 vfs_backend: Default::default(),
                 vfs_disk: None,
                 vfs_s3: None,
+                #[cfg(feature = "wasm-vm")]
+                wasm_vm: None,
             },
         );
         let registry = Arc::new(RwLock::new(AppRegistry::new(apps)));
@@ -789,6 +791,8 @@ mod tests {
             vfs_backend: Default::default(),
             vfs_disk: None,
             vfs_s3: None,
+            #[cfg(feature = "wasm-vm")]
+            wasm_vm: None,
         };
 
         let info = config_to_info(&config, AppStatus::Active, "2026-04-19T21:41:09.123Z");

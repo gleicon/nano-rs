@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en" class="scroll-smooth">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>wasm-vm - NANO Documentation</title>
+    <meta name="description" content="wasm-vm worker: boot a Linux-in-WASM guest in a V8 isolate and serve it over HTTP.">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <style>body { font-family: 'Inter', sans-serif; } code, pre { font-family: 'JetBrains Mono', monospace; }</style>
+</head>
+<body class="bg-slate-950 text-slate-200">
+    <nav class="fixed top-0 left-0 right-0 z-50 bg-slate-900/90 backdrop-blur-md border-b border-slate-800">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div class="flex items-center justify-between h-16">
+                <a href="../index.html" class="flex items-center gap-2 text-white font-bold text-xl">
+                    <span class="text-blue-500 text-2xl">&#9670;</span>
+                    NANO
+                </a>
+                <div class="hidden md:flex items-center gap-8">
+                    <a href="quickstart.html" class="text-slate-400 hover:text-white transition">Quick Start</a>
+                    <a href="api.html" class="text-slate-400 hover:text-white transition">API</a>
+                    <a href="storage.html" class="text-slate-400 hover:text-white transition">Storage</a>
+                    <a href="websocket.html" class="text-slate-400 hover:text-white transition">WebSocket</a>
+                    <a href="slivers.html" class="text-slate-400 hover:text-white transition">Slivers</a>
+                    <a href="cli.html" class="text-slate-400 hover:text-white transition">CLI</a>
+                    <a href="runtime.html" class="text-slate-400 hover:text-white transition">Runtime</a>
+                    <a href="architecture.html" class="text-slate-400 hover:text-white transition">Architecture</a>
+                    <a href="compatibility.html" class="text-slate-400 hover:text-white transition">Compatibility</a>
+                    <a href="wasm-vm.html" class="text-white">wasm-vm</a>
+                    <a href="../index.html" class="text-slate-400 hover:text-white transition">Home</a>
+                </div>
+            </div>
+        </div>
+    </nav>
+
+    <main class="pt-24 pb-12 px-4 sm:px-6 lg:px-8">
+        <div class="max-w-4xl mx-auto">
+            <div class="inline-block text-xs font-mono text-blue-400 border border-blue-500/40 bg-blue-500/10 rounded px-2 py-1 mb-4">Linux-in-WASM worker</div>
+            <h1 class="text-4xl font-bold text-white mb-4">wasm-vm worker</h1>
+            <p class="text-lg text-slate-400 mb-8">Boot an unkernel (Linux-in-WASM) guest inside a V8 isolate and serve it over HTTP. A worker mode for sandboxes and non-JS workers. Built with the <code class="text-slate-300">wasm-vm</code> cargo feature.</p>
+
+            <div class="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden mb-10">
+                <video src="../media/nano-rs-boot-unkernel.mp4" controls playsinline class="w-full block"></video>
+                <div class="px-4 py-3 text-sm text-slate-400 border-t border-slate-800">Boot and console: a guest boots and an operator attaches to its serial console.</div>
+            </div>
+
+            <section class="mb-10">
+                <h2 class="text-2xl font-bold text-white mb-4">Model</h2>
+                <ul class="space-y-2 text-slate-400">
+                    <li>&bull; <span class="text-slate-200">exec</span> &mdash; each request boots a guest, runs a command, returns its output.</li>
+                    <li>&bull; <span class="text-slate-200">server</span> &mdash; one resident guest per worker; each request is one <code class="text-slate-300">vm.fetch</code> into the guest's HTTP server over vsock.</li>
+                    <li>&bull; Optional operator console over a 0600 Unix socket (read-only, or interactive raw-TTY).</li>
+                    <li>&bull; Optional container rootfs mounted read-only as an erofs distro.</li>
+                    <li>&bull; Not a container runtime: no OCI CMD execution, no orchestration; request/response bodies are buffered.</li>
+                </ul>
+            </section>
+
+            <section class="mb-10">
+                <h2 class="text-2xl font-bold text-white mb-4">Run a container, step by step</h2>
+                <p class="text-slate-400 mb-4">Requires an unpacked <code class="text-slate-300">unkernel</code> npm package. See <code class="text-slate-300">scripts/wasm-vm-doctor.sh</code> for the build-time tools (node, docker, erofs-utils, curl).</p>
+
+                <ol class="space-y-6">
+                    <li>
+                        <div class="text-white font-medium mb-2">1. Build the binary with the feature</div>
+                        <div class="bg-slate-900 border border-slate-800 rounded-lg px-4 py-3"><pre class="text-sm text-slate-300">cargo build --features wasm-vm --bin nano-rs</pre></div>
+                    </li>
+                    <li>
+                        <div class="text-white font-medium mb-2">2. Build the loader bundle and fetch a distro</div>
+                        <div class="bg-slate-900 border border-slate-800 rounded-lg px-4 py-3"><pre class="text-sm text-slate-300">scripts/wasm-vm-setup.sh &lt;unkernel-package-dir&gt; alpine ./out
+# prints kernel / bundle / distro paths</pre></div>
+                        <p class="text-slate-500 text-sm mt-2">Or build a distro from any arm64 OCI image: <code class="text-slate-300">scripts/build-distro-erofs.sh alpine:3.20 alpinedocker out/app.erofs</code> (needs docker + erofs-utils).</p>
+                    </li>
+                    <li>
+                        <div class="text-white font-medium mb-2">3. Write a manifest</div>
+                        <div class="bg-slate-900 border border-slate-800 rounded-lg px-4 py-3"><pre class="text-sm text-slate-300">{
+  "apps": [{
+    "hostname": "app.local",
+    "entrypoint": "",
+    "wasm_vm": {
+      "kernel": "/abs/out/.../unkernel.wasm",
+      "bundle": "/abs/out/unkernel.bundle.fetch.js",
+      "distro": "/abs/out/alpine.erofs",
+      "command": "BODY=hello; while true; do printf \"HTTP/1.1 200 OK\\r\\nContent-Length: ${#BODY}\\r\\nConnection: close\\r\\n\\r\\n$BODY\" | nc -l -p 8080; done &",
+      "mode": "server", "port": 8080,
+      "console_enabled": true, "console_allow_write": true, "eager_boot": true
+    },
+    "limits": { "memory_mb": 512, "workers": 1, "timeout_secs": 60 }
+  }],
+  "server": { "port": 8100, "host": "127.0.0.1" }
+}</pre></div>
+                        <p class="text-slate-500 text-sm mt-2"><code class="text-slate-300">/</code> is a read-only overlay; write to <code class="text-slate-300">/tmp</code>. <code class="text-slate-300">console_enabled</code> requires <code class="text-slate-300">workers: 1</code>.</p>
+                    </li>
+                    <li>
+                        <div class="text-white font-medium mb-2">4. Run and reach it</div>
+                        <div class="bg-slate-900 border border-slate-800 rounded-lg px-4 py-3"><pre class="text-sm text-slate-300">nano-rs run --config app.json
+# logs: resident wasm-vm image ready in &lt;N&gt; ms (distro)
+curl -H 'Host: app.local' http://127.0.0.1:8100/   # -&gt; hello</pre></div>
+                    </li>
+                    <li>
+                        <div class="text-white font-medium mb-2">5. Attach the console (separate terminal)</div>
+                        <div class="bg-slate-900 border border-slate-800 rounded-lg px-4 py-3"><pre class="text-sm text-slate-300">nano-rs worker console app.local              # read-only
+nano-rs worker console app.local --write --raw # interactive; detach Ctrl-]</pre></div>
+                        <p class="text-slate-500 text-sm mt-2">In <code class="text-slate-300">--write</code> mode Ctrl-C reaches the guest; detach with Ctrl-]. Run the daemon and console in separate terminals.</p>
+                    </li>
+                </ol>
+            </section>
+
+            <section class="mb-10">
+                <h2 class="text-2xl font-bold text-white mb-4">Reference</h2>
+                <p class="text-slate-400">Operator guide, image pipeline, licensing, and limits: <a href="https://github.com/nano-rs/nano-rs/blob/main/docs/wasm-vm.md" class="text-blue-400 hover:text-blue-300 underline">docs/wasm-vm.md</a>. Design: <a href="https://github.com/nano-rs/nano-rs/blob/main/docs/unkernel-worker-feasibility.md" class="text-blue-400 hover:text-blue-300 underline">docs/unkernel-worker-feasibility.md</a>. Status and open items: <a href="https://github.com/nano-rs/nano-rs/blob/main/docs/wasm-vm-next-steps.md" class="text-blue-400 hover:text-blue-300 underline">docs/wasm-vm-next-steps.md</a>.</p>
+            </section>
+
+            <div class="flex justify-between items-center mt-12">
+                <a href="../index.html" class="text-slate-400 hover:text-white transition">&larr; Home</a>
+                <a href="compatibility.html" class="bg-blue-600 hover:bg-blue-500 text-white px-6 py-3 rounded-lg font-semibold transition">Compatibility &rarr;</a>
+            </div>
+        </div>
+    </main>
+
+    <footer class="bg-slate-900 border-t border-slate-800 py-12">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div class="text-center text-sm text-slate-500">
+                <p>&copy; 2026 nano-rs project. Released under MIT License.</p>
+            </div>
+        </div>
+    </footer>
+</body>
+</html>

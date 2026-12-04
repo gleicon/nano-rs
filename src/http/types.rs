@@ -320,6 +320,15 @@ impl NanoResponse {
         self
     }
 
+    /// Append a header value, preserving any existing values for the same name.
+    ///
+    /// Unlike `with_header` (which replaces), this keeps duplicates — required for
+    /// multi-value headers such as `set-cookie`, where each value is a distinct line.
+    pub fn with_header_appended(mut self, name: &str, value: &str) -> Self {
+        self.headers.append(name, value);
+        self
+    }
+
     /// Add a binary body to the response
     ///
     /// # Arguments

@@ -132,36 +132,45 @@ fn request_constructor_callback(
     let method_val_str = v8::String::new(scope, &method).unwrap();
     instance.set(scope, method_key.into(), method_val_str.into());
 
-    // Set headers property - use headers from init if provided, otherwise create new
+    // Set headers as a WHATWG Headers instance (so `.get`/`.has`/… work), not a
+    // bare object. This matches how handler.rs already presents incoming-request
+    // headers; constructing one here makes `new Request(...)` WHATWG-faithful.
     let headers_key = v8::String::new(scope, "headers").unwrap();
-    if args.length() > 1 {
-        let init = args.get(1);
-        if let Some(obj) = init.to_object(scope) {
-            // Check if init has headers
-            if let Some(headers_val) = obj.get(scope, headers_key.into()) {
-                if !headers_val.is_null() && !headers_val.is_undefined() {
-                    // Use headers from init
-                    instance.set(scope, headers_key.into(), headers_val.into());
-                } else {
-                    // Create new plain headers object
-                    let headers_obj = v8::Object::new(scope);
-                    instance.set(scope, headers_key.into(), headers_obj.into());
-                }
-            } else {
-                // Create new plain headers object
-                let headers_obj = v8::Object::new(scope);
-                instance.set(scope, headers_key.into(), headers_obj.into());
-            }
-        } else {
-            // Create new plain headers object
-            let headers_obj = v8::Object::new(scope);
-            instance.set(scope, headers_key.into(), headers_obj.into());
-        }
+    let init_headers = if args.length() > 1 {
+        args.get(1)
+            .to_object(scope)
+            .and_then(|o| o.get(scope, headers_key.into()))
     } else {
-        // Create new plain headers object
-        let headers_obj = v8::Object::new(scope);
-        instance.set(scope, headers_key.into(), headers_obj.into());
-    }
+        None
+    };
+    let headers_value = match init_headers {
+        Some(v) if !v.is_null() && !v.is_undefined() => {
+            // Already a Headers-like object (has a `get` method)? Keep it. Else wrap.
+            if value_has_method(scope, v, "get") {
+                v
+            } else {
+                construct_global(scope, "Headers", Some(v))
+            }
+        }
+        _ => construct_global(scope, "Headers", None),
+    };
+    instance.set(scope, headers_key.into(), headers_value);
+
+    // Set signal as an AbortSignal (WHATWG Request.signal). From init if given,
+    // otherwise a fresh non-aborted signal.
+    let signal_key = v8::String::new(scope, "signal").unwrap();
+    let init_signal = if args.length() > 1 {
+        args.get(1)
+            .to_object(scope)
+            .and_then(|o| o.get(scope, signal_key.into()))
+    } else {
+        None
+    };
+    let signal_value = match init_signal {
+        Some(v) if !v.is_null() && !v.is_undefined() => v,
+        _ => construct_global(scope, "AbortSignal", None),
+    };
+    instance.set(scope, signal_key.into(), signal_value);
 
     // Set body and bodyUsed
     let body_key = v8::String::new(scope, "body").unwrap();
@@ -183,6 +192,48 @@ fn request_constructor_callback(
     instance.set(scope, body_used_key.into(), body_used_val.into());
 
     retval.set(instance.into());
+}
+
+/// True if `value` is an object with a function-valued property `method`.
+fn value_has_method(
+    scope: &mut v8::PinnedRef<v8::HandleScope>,
+    value: v8::Local<v8::Value>,
+    method: &str,
+) -> bool {
+    value
+        .to_object(scope)
+        .and_then(|obj| {
+            let key = v8::String::new(scope, method)?;
+            obj.get(scope, key.into())
+        })
+        .map(|m| m.is_function())
+        .unwrap_or(false)
+}
+
+/// Construct `new globalThis[name](arg?)`. Falls back to a plain object if the
+/// global is missing or construction fails, so Request construction never panics.
+fn construct_global<'s>(
+    scope: &mut v8::PinnedRef<'s, v8::HandleScope>,
+    name: &str,
+    arg: Option<v8::Local<v8::Value>>,
+) -> v8::Local<'s, v8::Value> {
+    let context = scope.get_current_context();
+    let global = context.global(scope);
+    if let Some(key) = v8::String::new(scope, name) {
+        if let Some(ctor_val) = global.get(scope, key.into()) {
+            if ctor_val.is_function() {
+                let ctor = ctor_val.cast::<v8::Function>();
+                let args: Vec<v8::Local<v8::Value>> = match arg {
+                    Some(v) => vec![v],
+                    None => vec![],
+                };
+                if let Some(instance) = ctor.new_instance(scope, &args) {
+                    return instance.into();
+                }
+            }
+        }
+    }
+    v8::Object::new(scope).into()
 }
 
 fn bind_request_method(

@@ -43,6 +43,23 @@ pub mod isolate {
     pub const HEAP_SIZE_BYTES_MAX: u32 = 256 * 1024 * 1024; // 256 MB
 }
 
+/// Tab worker resource ceilings.
+///
+/// A tab runs a Linux-in-WASM guest, a fundamentally heavier workload than a JS
+/// handler, so it gets its own (higher) limit ceilings. These are the *maxima* a
+/// tab app's config may request, not defaults; a regular JS app is still bound
+/// by `isolate::HEAP_SIZE_BYTES_MAX` and `execution::TIMEOUT_MS`.
+#[cfg(feature = "wasm-vm")]
+pub mod wasm_vm {
+    /// Maximum V8 heap a tab app may request. A booted guest plus its ~12 MB
+    /// kernel and working set needs far more than a JS isolate; 2 GiB bounds it.
+    pub const WASM_VM_HEAP_SIZE_BYTES_MAX: u32 = 2048 * 1024 * 1024; // 2 GiB
+
+    /// Maximum request timeout a tab app may request. A boot-per-request guest
+    /// can take seconds; 300 s covers slow boots and longer guest commands.
+    pub const WASM_VM_TIMEOUT_MS: u32 = 300_000; // 5 minutes
+}
+
 /// Work queue limits
 ///
 /// These constants control the bounded work queue for task distribution.

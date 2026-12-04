@@ -43,6 +43,8 @@ use crate::http::{content_type_from_ext, NanoRequest, NanoResponse};
 use crate::logging::create_request_span;
 use crate::metrics::METRICS;
 use crate::worker::{HandlerTask, QueueError, WorkQueue};
+#[cfg(feature = "wasm-vm")]
+use crate::worker::wasm_vm::WasmVmPool;
 use uuid::Uuid;
 
 /// Entrypoint type for automatic file type detection
@@ -163,6 +165,13 @@ pub enum HandlerType {
         /// Default file to serve for root path (e.g., "index.html")
         default_file: String,
     },
+    /// wasm-vm (Linux-in-WASM) app. Dispatched to its `WasmVmPool` in `AppState`,
+    /// never served via `handle()` and never routed through the JS `WorkQueue`.
+    #[cfg(feature = "wasm-vm")]
+    WasmVm {
+        /// Hostname key into `AppState::wasm_vm_pools`.
+        hostname: String,
+    },
 }
 
 /// Target for a routed request
@@ -187,6 +196,10 @@ impl RouteTarget {
         match &self.handler_type {
             HandlerType::WinterTCHandler(_) | HandlerType::WinterTCSliverHandler { .. } => {
                 unreachable!("JS handlers must be dispatched via the worker pool, not handle()")
+            }
+            #[cfg(feature = "wasm-vm")]
+            HandlerType::WasmVm { .. } => {
+                unreachable!("Tab handlers must be dispatched via WasmVmPool, not handle()")
             }
             HandlerType::StaticResponse(response) => {
                 if response.is_empty() {
@@ -539,6 +552,10 @@ pub struct AppState {
     /// waits on this same drain. Defaults to a private drain (harmless when not
     /// wired to a shutdown); `with_drain` injects the shared one at server setup.
     drain: crate::app::drain::RequestDrain,
+    /// Tab worker pools, keyed by hostname. A `HandlerType::WasmVm` route dispatches
+    /// here, outside the JS `WorkQueue`. `Arc` so cloning `AppState` stays cheap.
+    #[cfg(feature = "wasm-vm")]
+    wasm_vm_pools: Arc<HashMap<String, Arc<WasmVmPool>>>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -575,6 +592,8 @@ impl AppState {
             ))),
             app_registry: None,
             drain: crate::app::drain::RequestDrain::new(),
+            #[cfg(feature = "wasm-vm")]
+            wasm_vm_pools: Arc::new(HashMap::new()),
         }
     }
 
@@ -594,7 +613,17 @@ impl AppState {
             ))),
             app_registry,
             drain: crate::app::drain::RequestDrain::new(),
+            #[cfg(feature = "wasm-vm")]
+            wasm_vm_pools: Arc::new(HashMap::new()),
         }
+    }
+
+    /// Inject the tab worker pools (keyed by hostname). Call at server setup
+    /// after building a `WasmVmPool` per tab app. Replaces any existing set.
+    #[cfg(feature = "wasm-vm")]
+    pub fn with_wasm_vm_pools(mut self, wasm_vm_pools: HashMap<String, Arc<WasmVmPool>>) -> Self {
+        self.wasm_vm_pools = Arc::new(wasm_vm_pools);
+        self
     }
 
     /// Inject the shared request drain used by graceful shutdown. Call at server
@@ -636,6 +665,66 @@ impl AppState {
         match self.app_registry.as_ref().and_then(|r| r.get(hostname)) {
             Some(app_config) => app_config.limits.timeout_secs,
             None => crate::config::default_timeout_secs(),
+        }
+    }
+}
+
+/// Dispatch a request to a tab app's `WasmVmPool` and await its response.
+///
+/// Mirrors the JS dispatch path (bounded by the app's request timeout) but
+/// against the tab pool map, not the WorkQueue. A boot runs on the pool's
+/// worker thread; this awaits the oneshot the worker fills.
+#[cfg(feature = "wasm-vm")]
+async fn dispatch_to_wasm_vm_pool(
+    state: &AppState,
+    hostname: &str,
+    request: NanoRequest,
+) -> NanoResponse {
+    use crate::worker::r#trait::WorkerPool as _;
+
+    let pool = match state.wasm_vm_pools.get(hostname) {
+        Some(pool) => pool.clone(),
+        None => {
+            tracing::error!("No tab pool registered for host: {}", hostname);
+            return NanoResponse::with_status(500).with_body("no tab pool for host");
+        }
+    };
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let task = HandlerTask {
+        entrypoint: String::new(),
+        request,
+        response_tx: tx,
+        hostname: hostname.to_string(),
+        start_time: std::time::Instant::now(),
+        cpu_time_limit_ms: 0,
+        request_id: format!("req_{}", Uuid::new_v4().to_string()[..8].to_string()),
+        memory_limit_mb: 0,
+        ws: None,
+    };
+
+    // dispatch() is non-blocking (it hands the task to a worker thread's channel).
+    if let Err(e) = pool.dispatch(task) {
+        tracing::warn!("Tab dispatch failed for {}: {}", hostname, e);
+        return NanoResponse::with_status(503)
+            .with_header("Retry-After", "1")
+            .with_body("Service Unavailable - tab pool busy");
+    }
+
+    let timeout = std::time::Duration::from_secs(state.get_request_timeout_secs(hostname) as u64);
+    match tokio::time::timeout(timeout, rx).await {
+        Ok(Ok(Ok(response))) => response,
+        Ok(Ok(Err(e))) => {
+            tracing::error!("Tab handler error for {}: {}", hostname, e);
+            NanoResponse::with_status(500).with_body("Internal Server Error")
+        }
+        Ok(Err(_)) => {
+            tracing::error!("Tab response channel closed for {}", hostname);
+            NanoResponse::with_status(500).with_body("Internal Server Error")
+        }
+        Err(_elapsed) => {
+            tracing::warn!("Tab request timed out for {}", hostname);
+            NanoResponse::with_status(408).with_body("Request Timeout")
         }
     }
 }
@@ -732,6 +821,16 @@ pub async fn dispatch_to_worker_pool(
     // Look up route target — clone to release the read lock before async dispatch.
     let target = state.router.read().await.resolve(&host).clone();
 
+    // Tab apps dispatch to their own WasmVmPool, outside the JS WorkQueue.
+    #[cfg(feature = "wasm-vm")]
+    if let HandlerType::WasmVm { hostname: tab_host } = &target.handler_type {
+        let response = dispatch_to_wasm_vm_pool(&state, tab_host, nano_request).await;
+        let status = response.status();
+        let duration_ms = start.elapsed().as_secs_f64() * 1000.0;
+        METRICS.record_request(&host, &status.to_string(), duration_ms);
+        return response.to_axum_response();
+    }
+
     // Extract entrypoint from target or handle directly
     let entrypoint = match &target.handler_type {
         HandlerType::WinterTCHandler(path) => path.clone(),
@@ -746,6 +845,8 @@ pub async fn dispatch_to_worker_pool(
             let nano_response = target.handle(nano_request).await;
             return nano_response.to_axum_response();
         }
+        #[cfg(feature = "wasm-vm")]
+        HandlerType::WasmVm { .. } => unreachable!("Tab routes return via dispatch_to_wasm_vm_pool above"),
     };
 
     // Create oneshot channel for response

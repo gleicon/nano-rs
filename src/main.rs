@@ -48,8 +48,39 @@ enum Commands {
     #[command(subcommand)]
     Sliver(cli::SliverCommand),
 
+    /// Tab worker operator commands (requires the `wasm-vm` build; the console
+    /// attaches over a Unix socket, so this subcommand exists only on unix).
+    #[cfg(all(feature = "wasm-vm", unix))]
+    #[command(subcommand)]
+    Worker(WorkerCommand),
+
     /// Show detailed version information including V8 versions
     Version,
+}
+
+/// Operator commands against a running daemon's tab workers.
+#[cfg(all(feature = "wasm-vm", unix))]
+#[derive(Debug, Subcommand)]
+enum WorkerCommand {
+    /// Attach a read-only console to a server-mode tab guest.
+    Console {
+        /// App hostname whose guest console to attach to.
+        host: String,
+
+        /// Control socket path (default: $NANO_CONTROL_SOCK or a private per-uid dir).
+        #[arg(long, value_name = "PATH")]
+        socket: Option<PathBuf>,
+
+        /// Pass guest console bytes through verbatim (ANSI/escape sequences).
+        /// Off by default: control bytes are stripped to prevent terminal injection.
+        #[arg(long)]
+        raw: bool,
+
+        /// Forward stdin to the guest console (line-oriented). Only takes effect
+        /// if the tab's manifest sets `console_allow_write`.
+        #[arg(long)]
+        write: bool,
+    },
 }
 
 #[tokio::main]
@@ -86,6 +117,8 @@ async fn main() -> Result<()> {
             // Execute sliver command
             handle_sliver_command(sliver_cmd).await
         }
+        #[cfg(all(feature = "wasm-vm", unix))]
+        Some(Commands::Worker(worker_cmd)) => handle_worker_command(worker_cmd).await,
         Some(Commands::Version) => {
             // Initialize V8 platform to get the actual engine version
             let platform = v8::new_default_platform(0, false).make_shared();
@@ -618,6 +651,24 @@ async fn run_server_with_config(config_path: PathBuf) -> Result<()> {
 
     tracing::info!("NANO config mode shutdown complete");
     Ok(())
+}
+
+/// Handle tab worker operator commands.
+#[cfg(all(feature = "wasm-vm", unix))]
+async fn handle_worker_command(cmd: WorkerCommand) -> Result<()> {
+    match cmd {
+        WorkerCommand::Console { host, socket, raw, write } => {
+            let path = socket.unwrap_or_else(nano::worker::wasm_vm::default_control_socket);
+            eprintln!(
+                "attaching {} console to '{}' via {} (ctrl-c to detach){}",
+                if write { "read-write" } else { "read-only" },
+                host,
+                path.display(),
+                if raw { " [raw]" } else { "" }
+            );
+            nano::worker::wasm_vm::attach_console(&path, &host, raw, write).await
+        }
+    }
 }
 
 /// Handle sliver management commands

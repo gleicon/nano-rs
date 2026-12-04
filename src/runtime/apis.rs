@@ -21,6 +21,37 @@ pub(crate) use super::timers::{
     clear_pending_intervals, clear_pending_timeouts, fire_pending_intervals, fire_pending_timeouts,
 };
 
+/// Options controlling which runtime APIs are bound and how they are hardened.
+///
+/// `Default` is the SECURE profile used by every normal JS worker: eval removed,
+/// dynamic code generation blocked, and the standard WASM import/export caps.
+/// Non-default profiles exist for the tab worker, whose guest (a Linux-in-WASM
+/// kernel) legitimately needs higher WASM import/export counts. Relaxations are
+/// explicit and bounded — never "unlimited".
+#[derive(Debug, Clone, Copy)]
+pub struct RuntimeApiOptions {
+    /// Maximum WASM module import count (rejected above this).
+    pub wasm_import_count_max: u32,
+    /// Maximum WASM module export count (rejected above this).
+    pub wasm_export_count_max: u32,
+    /// Remove `eval` from the global (secure default: true).
+    pub remove_eval: bool,
+    /// Replace `Function` with a throwing stub, blocking dynamic codegen
+    /// (secure default: true).
+    pub block_dynamic_codegen: bool,
+}
+
+impl Default for RuntimeApiOptions {
+    fn default() -> Self {
+        Self {
+            wasm_import_count_max: crate::limits::wasm::IMPORT_COUNT_MAX,
+            wasm_export_count_max: crate::limits::wasm::EXPORT_COUNT_MAX,
+            remove_eval: true,
+            block_dynamic_codegen: true,
+        }
+    }
+}
+
 /// RuntimeAPIs manages all JavaScript API bindings
 ///
 /// This struct provides methods to bind WinterTC-compatible APIs to V8 contexts.
@@ -28,7 +59,7 @@ pub(crate) use super::timers::{
 pub struct RuntimeAPIs;
 
 impl RuntimeAPIs {
-    /// Bind all runtime APIs to the V8 context
+    /// Bind all runtime APIs with the SECURE default profile.
     ///
     /// This should be called once per context during handler setup.
     /// Makes all WinterTC APIs available to JavaScript.
@@ -37,7 +68,21 @@ impl RuntimeAPIs {
         scope: &mut v8::PinnedRef<v8::HandleScope<'_, ()>>,
         context: v8::Local<v8::Context>,
     ) {
+        Self::bind_all_with(scope, context, &RuntimeApiOptions::default());
+    }
+
+    /// Bind all runtime APIs with an explicit options profile.
+    ///
+    /// The WASM import/export caps and the eval / dynamic-codegen hardening are
+    /// taken from `opts`. With `RuntimeApiOptions::default()` this is identical
+    /// to the historical `bind_all` behavior.
+    pub fn bind_all_with(
+        scope: &mut v8::PinnedRef<v8::HandleScope<'_, ()>>,
+        context: v8::Local<v8::Context>,
+        opts: &RuntimeApiOptions,
+    ) {
         Self::bind_console(scope, context);
+        Self::bind_abort(scope, context);
         Self::bind_text_encoder(scope, context);
         Self::bind_text_decoder(scope, context);
         Self::bind_crypto(scope, context);
@@ -57,28 +102,43 @@ impl RuntimeAPIs {
         Self::bind_timers(scope, context);
         Self::bind_buffer(scope, context);
         Self::bind_streams(scope, context);
-        Self::bind_wasm(scope, context);
+        crate::wasm::WebAssemblyAPI::bind_with(
+            scope,
+            context,
+            opts.wasm_import_count_max,
+            opts.wasm_export_count_max,
+        );
         Self::bind_websocket_pair(scope, context);
         Self::bind_base64(scope, context);
-        // Security hardening must run last: removes eval and blocks dynamic code generation
-        Self::bind_security_hardening(scope, context);
+        // Security hardening must run last: removes eval and blocks dynamic code generation.
+        Self::bind_security_hardening(scope, context, opts.remove_eval, opts.block_dynamic_codegen);
     }
 
-    /// Security hardening: remove eval and block dynamic code generation via Function constructor
+    /// Security hardening: optionally remove eval and block dynamic code
+    /// generation via the Function constructor.
     ///
-    /// Must be called after all other binds. Removes `eval` from globalThis and
-    /// replaces `Function` with a locked-down stub that throws TypeError.
-    /// Function declarations and arrow functions are unaffected (parsed statically by V8).
+    /// Must be called after all other binds. When `remove_eval`, deletes `eval`
+    /// from globalThis. When `block_dynamic_codegen`, replaces `Function` with a
+    /// locked-down stub that throws TypeError. Function declarations and arrow
+    /// functions are unaffected (parsed statically by V8).
     fn bind_security_hardening(
         scope: &mut v8::PinnedRef<v8::HandleScope<()>>,
         context: v8::Local<v8::Context>,
+        remove_eval: bool,
+        block_dynamic_codegen: bool,
     ) {
         let global = context.global(scope);
         let mut ctx_scope = v8::ContextScope::new(scope, context);
 
         // Remove eval from global — makes typeof eval !== 'function'
-        if let Some(eval_key) = v8::String::new(&mut ctx_scope, "eval") {
-            global.delete(&mut ctx_scope, eval_key.into());
+        if remove_eval {
+            if let Some(eval_key) = v8::String::new(&mut ctx_scope, "eval") {
+                global.delete(&mut ctx_scope, eval_key.into());
+            }
+        }
+
+        if !block_dynamic_codegen {
+            return;
         }
 
         // Replace globalThis.Function with a stub that always throws TypeError.
@@ -106,6 +166,45 @@ impl RuntimeAPIs {
         context: v8::Local<v8::Context>,
     ) {
         crate::runtime::stream::bind_streams(scope, context);
+    }
+
+    /// Bind `AbortController` / `AbortSignal` (WinterTC/Fetch standard globals).
+    ///
+    /// Installed via a small JS class definition (reliable, no Rust callback
+    /// plumbing), guarded so it never clobbers an existing implementation.
+    fn bind_abort(
+        scope: &mut v8::PinnedRef<v8::HandleScope<()>>,
+        context: v8::Local<v8::Context>,
+    ) {
+        let mut ctx_scope = v8::ContextScope::new(scope, context);
+        let src = r#"(function () {
+            if (typeof globalThis.AbortSignal === 'undefined') {
+                globalThis.AbortSignal = class AbortSignal {
+                    constructor() { this.aborted = false; this.reason = undefined; this.onabort = null; this._listeners = []; }
+                    addEventListener(type, fn) { if (type === 'abort' && typeof fn === 'function') this._listeners.push(fn); }
+                    removeEventListener(type, fn) { this._listeners = this._listeners.filter((x) => x !== fn); }
+                    dispatchEvent() { return true; }
+                };
+            }
+            if (typeof globalThis.AbortController === 'undefined') {
+                globalThis.AbortController = class AbortController {
+                    constructor() { this.signal = new globalThis.AbortSignal(); }
+                    abort(reason) {
+                        var s = this.signal;
+                        if (s.aborted) return;
+                        s.aborted = true; s.reason = reason;
+                        var ev = { type: 'abort' };
+                        if (typeof s.onabort === 'function') { try { s.onabort(ev); } catch (e) {} }
+                        for (var i = 0; i < (s._listeners || []).length; i++) { try { s._listeners[i](ev); } catch (e) {} }
+                    }
+                };
+            }
+        })();"#;
+        if let Some(code) = v8::String::new(&mut ctx_scope, src) {
+            if let Some(script) = v8::Script::compile(&mut ctx_scope, code, None) {
+                script.run(&mut ctx_scope);
+            }
+        }
     }
 
     fn bind_websocket_pair(
@@ -358,11 +457,6 @@ impl RuntimeAPIs {
         context: v8::Local<v8::Context>,
     ) {
         super::timers::bind_timers(scope, context);
-    }
-
-    fn bind_wasm(scope: &mut v8::PinnedRef<v8::HandleScope<()>>, context: v8::Local<v8::Context>) {
-        crate::wasm::WebAssemblyAPI::bind(scope, context);
-        tracing::debug!("Bound WebAssembly API");
     }
 
     fn bind_buffer(
@@ -831,6 +925,45 @@ mod tests {
         );
 
         clear_pending_timeouts();
+    }
+
+    fn eval_typeof(opts: Option<RuntimeApiOptions>) -> String {
+        init_platform();
+        let mut isolate = NanoIsolate::new().expect("isolate");
+        v8::scope!(handle_scope, isolate.isolate());
+        let context = v8::Context::new(handle_scope, Default::default());
+        let ctx_scope = &mut v8::ContextScope::new(handle_scope, context);
+        match opts {
+            Some(o) => RuntimeAPIs::bind_all_with(ctx_scope, context, &o),
+            None => RuntimeAPIs::bind_all(ctx_scope, context),
+        }
+        let code = v8::String::new(ctx_scope, "typeof eval").unwrap();
+        let script = v8::Script::compile(ctx_scope, code, None).unwrap();
+        script
+            .run(ctx_scope)
+            .unwrap()
+            .to_string(ctx_scope)
+            .unwrap()
+            .to_rust_string_lossy(ctx_scope)
+    }
+
+    #[test]
+    fn test_secure_default_removes_eval() {
+        // The default profile (and bare bind_all) must harden eval away.
+        assert_eq!(eval_typeof(None), "undefined");
+        assert_eq!(eval_typeof(Some(RuntimeApiOptions::default())), "undefined");
+    }
+
+    #[test]
+    fn test_relaxed_profile_keeps_eval() {
+        // An explicit non-hardened profile keeps eval (used by the tab worker,
+        // which boots a trusted loader needing the full JS surface).
+        let opts = RuntimeApiOptions {
+            remove_eval: false,
+            block_dynamic_codegen: false,
+            ..RuntimeApiOptions::default()
+        };
+        assert_eq!(eval_typeof(Some(opts)), "function");
     }
 
     #[test]

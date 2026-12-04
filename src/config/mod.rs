@@ -108,6 +108,12 @@ pub struct VfsS3Config {
     pub path_style: bool,
 }
 
+// Tab manifest parsing, validation, and image loading live in config/tab.rs.
+#[cfg(feature = "wasm-vm")]
+mod wasm_vm;
+#[cfg(feature = "wasm-vm")]
+pub use wasm_vm::WasmVmManifest;
+
 /// Application configuration
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -139,6 +145,19 @@ pub struct AppConfig {
     /// S3 backend configuration (required when vfs_backend = s3)
     #[serde(default)]
     pub vfs_s3: Option<VfsS3Config>,
+    /// Tab (Linux-in-WASM) image spec. When set, this app is a tab worker and
+    /// `entrypoint` is not required.
+    #[cfg(feature = "wasm-vm")]
+    #[serde(default)]
+    pub wasm_vm: Option<WasmVmManifest>,
+}
+
+impl AppConfig {
+    /// True when this app declares a tab image (served by `WasmVmPool`).
+    #[cfg(feature = "wasm-vm")]
+    pub fn is_wasm_vm(&self) -> bool {
+        self.wasm_vm.is_some()
+    }
 }
 
 impl Default for AppConfig {
@@ -153,6 +172,8 @@ impl Default for AppConfig {
             vfs_backend: VfsBackendType::default(),
             vfs_disk: None,
             vfs_s3: None,
+            #[cfg(feature = "wasm-vm")]
+            wasm_vm: None,
         }
     }
 }
@@ -371,9 +392,17 @@ pub fn validate_config(
         errors.add(format!("'{}' is not a valid hostname", config.hostname));
     }
 
+    // A tab app declares its image via `tab` and needs no entrypoint.
+    #[cfg(feature = "wasm-vm")]
+    let requires_entrypoint = !config.is_wasm_vm();
+    #[cfg(not(feature = "wasm-vm"))]
+    let requires_entrypoint = true;
+
     // Validate entrypoint
     if config.entrypoint.is_empty() {
-        errors.add("entrypoint cannot be empty");
+        if requires_entrypoint {
+            errors.add("entrypoint cannot be empty");
+        }
     } else if config.entrypoint.contains("..") {
         // Path traversal prevention
         errors.add(format!(
@@ -398,9 +427,34 @@ pub fn validate_config(
         }
     }
 
-    // Validate limits against TigerStyle constants
+    // Validate the wasm-vm image spec, if this is a wasm-vm app.
+    #[cfg(feature = "wasm-vm")]
+    if let Some(ref wasm_vm) = config.wasm_vm {
+        wasm_vm.validate(&mut errors);
+        // The operator console fans one byte stream in and out per *pool*, not
+        // per guest. With more than one worker an attached operator would see N
+        // guests' output interleaved and type into a nondeterministic one, so a
+        // console-enabled wasm-vm is pinned to a single worker rather than
+        // shipping an ambiguous multi-guest console.
+        if wasm_vm.console_enabled && config.limits.workers > 1 {
+            errors.add(format!(
+                "wasm_vm.console_enabled requires limits.workers = 1 (got {})",
+                config.limits.workers
+            ));
+        }
+    }
+
+    // Validate limits against TigerStyle constants. Tab apps get higher memory
+    // and timeout ceilings (a Linux guest is heavier than a JS handler); the
+    // shadowing overrides below are gated, so the JS path is unchanged.
     let memory_min = 16u32;
     let memory_max = crate::limits::isolate::HEAP_SIZE_BYTES_MAX / (1024 * 1024);
+    #[cfg(feature = "wasm-vm")]
+    let memory_max = if config.is_wasm_vm() {
+        crate::limits::wasm_vm::WASM_VM_HEAP_SIZE_BYTES_MAX / (1024 * 1024)
+    } else {
+        memory_max
+    };
     if config.limits.memory_mb < memory_min || config.limits.memory_mb > memory_max {
         errors.add(format!(
             "memory_mb must be between {} and {}, got {}",
@@ -410,6 +464,12 @@ pub fn validate_config(
 
     let timeout_min = 1u32;
     let timeout_max = crate::limits::execution::TIMEOUT_MS / 1000;
+    #[cfg(feature = "wasm-vm")]
+    let timeout_max = if config.is_wasm_vm() {
+        crate::limits::wasm_vm::WASM_VM_TIMEOUT_MS / 1000
+    } else {
+        timeout_max
+    };
     if config.limits.timeout_secs < timeout_min || config.limits.timeout_secs > timeout_max {
         errors.add(format!(
             "timeout_secs must be between {} and {}, got {}",
@@ -665,6 +725,8 @@ mod tests {
                     vfs_backend: VfsBackendType::default(),
                     vfs_disk: None,
                     vfs_s3: None,
+                    #[cfg(feature = "wasm-vm")]
+                    wasm_vm: None,
                 },
                 AppConfig {
                     hostname: "example.com".to_string(),
@@ -676,6 +738,8 @@ mod tests {
                     vfs_backend: VfsBackendType::default(),
                     vfs_disk: None,
                     vfs_s3: None,
+                    #[cfg(feature = "wasm-vm")]
+                    wasm_vm: None,
                 },
             ],
             server: ServerConfigSection::default(),
@@ -702,6 +766,8 @@ mod tests {
                 vfs_backend: VfsBackendType::default(),
                 vfs_disk: None,
                 vfs_s3: None,
+                #[cfg(feature = "wasm-vm")]
+                wasm_vm: None,
             }],
             server: ServerConfigSection::default(),
         };
@@ -733,5 +799,22 @@ mod tests {
         assert_eq!(config.apps[0].hostname, "api.example.com");
         assert_eq!(config.apps[0].limits.memory_mb, 256);
         assert_eq!(config.server.port, 8080);
+    }
+}
+
+// Tab manifest tests live in config/tab.rs. This JS-app ceiling test stays here
+// because it exercises the general (non-tab) limit path.
+#[cfg(test)]
+mod tab_ceiling_tests {
+    use super::*;
+
+    #[test]
+    fn js_app_still_capped_at_js_ceiling() {
+        let json = r#"{"hostname":"js.local","entrypoint":"/app.js",
+            "limits":{"memory_mb":512,"timeout_secs":30,"workers":1}}"#;
+        let config: AppConfig = serde_json::from_str(json).expect("parse");
+        // A non-tab app requesting 512 MB must still be rejected.
+        let err = validate_config(&config, None).unwrap_err();
+        assert!(err.errors.iter().any(|e| e.contains("memory_mb must be between")));
     }
 }

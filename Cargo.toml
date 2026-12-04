@@ -192,6 +192,12 @@ libc = "0.2"
 [features]
 default = []
 vfs-s3 = ["rust-s3", "tokio-util"]
+# wasm-vm worker: boots an unkernel (Linux-in-WASM) guest in a dedicated isolate
+# profile — a worker "mode" for sandboxes and smarter workers (originally the
+# "tab worker" spike; see docs). Off by default: it carries a larger, more
+# exposed V8 surface than a regular JS worker and is not part of the standard
+# edge runtime.
+wasm-vm = []
 
 [profile.release]
 opt-level = 3
@@ -215,3 +221,12 @@ futures = "0.3"
 [[bench]]
 name = "sliver_cold_start"
 harness = false
+
+# wasm-vm API usage examples; built only with the feature.
+[[example]]
+name = "wasm_vm_pool_serve"
+required-features = ["wasm-vm"]
+
+[[example]]
+name = "wasm_vm_manifest_serve"
+required-features = ["wasm-vm"]

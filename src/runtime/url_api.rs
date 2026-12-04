@@ -839,6 +839,27 @@ pub(crate) fn bind_headers(
     // Attach to global
     let key = v8::String::new(&mut ctx_scope, "Headers").unwrap();
     global.set(&mut ctx_scope, key.into(), ctor.into());
+
+    // Make Headers WHATWG-iterable: entries/keys/values + Symbol.iterator, built
+    // on the per-instance forEach. Installed on the prototype once.
+    let iter_src = r#"(function () {
+        var P = globalThis.Headers && globalThis.Headers.prototype;
+        if (P && typeof P[Symbol.iterator] !== 'function') {
+            var mk = function (kind) {
+                return function () {
+                    var out = [];
+                    this.forEach(function (v, k) { out.push(kind === 'k' ? k : kind === 'v' ? v : [k, v]); });
+                    return out[Symbol.iterator]();
+                };
+            };
+            P.entries = mk('e'); P.keys = mk('k'); P.values = mk('v'); P[Symbol.iterator] = mk('e');
+        }
+    })();"#;
+    if let Some(code) = v8::String::new(&mut ctx_scope, iter_src) {
+        if let Some(script) = v8::Script::compile(&mut ctx_scope, code, None) {
+            script.run(&mut ctx_scope);
+        }
+    }
 }
 
 #[cfg(test)]

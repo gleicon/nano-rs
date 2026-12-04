@@ -118,8 +118,22 @@ pub fn wasm_cache_polyfill(import_max: u32, export_max: u32) -> String {
 pub struct WebAssemblyAPI;
 
 impl WebAssemblyAPI {
-    /// Bind WebAssembly global to context
+    /// Bind WebAssembly global to context with the default import/export caps.
     pub fn bind(scope: &mut v8::PinnedRef<v8::HandleScope<()>>, context: v8::Local<v8::Context>) {
+        Self::bind_with(scope, context, WASM_IMPORT_COUNT_MAX, WASM_EXPORT_COUNT_MAX);
+    }
+
+    /// Bind WebAssembly global to context with explicit import/export caps.
+    ///
+    /// A tab guest (Linux-in-WASM) has far more imports/exports than an edge
+    /// function, so the tab profile raises these; the native WebAssembly object
+    /// (and thus JSPI) is left intact for both.
+    pub fn bind_with(
+        scope: &mut v8::PinnedRef<v8::HandleScope<()>>,
+        context: v8::Local<v8::Context>,
+        import_max: u32,
+        export_max: u32,
+    ) {
         // V8 already has WebAssembly built-in
         // We just need to ensure it's accessible on the global object
         // The native WebAssembly object is added by V8 automatically
@@ -177,14 +191,14 @@ impl WebAssemblyAPI {
 
         // Inject the compile cache + limit-enforcement polyfill — runs once per isolate.
         // Constants are baked in at bind time so the JS closure holds plain integers.
-        let polyfill = wasm_cache_polyfill(WASM_IMPORT_COUNT_MAX, WASM_EXPORT_COUNT_MAX);
+        let polyfill = wasm_cache_polyfill(import_max, export_max);
         let polyfill_src = v8::String::new(&mut ctx_scope, &polyfill).unwrap();
         if let Some(script) = v8::Script::compile(&mut ctx_scope, polyfill_src, None) {
             script.run(&mut ctx_scope);
         } else {
             tracing::warn!("WebAssembly cache polyfill failed to compile — running uncached");
         }
-        tracing::debug!("WebAssembly cache+limits polyfill installed (import_max={WASM_IMPORT_COUNT_MAX}, export_max={WASM_EXPORT_COUNT_MAX})");
+        tracing::debug!("WebAssembly cache+limits polyfill installed (import_max={import_max}, export_max={export_max})");
 
         tracing::debug!("Bound WebAssembly API");
     }

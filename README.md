@@ -3,6 +3,14 @@
 Version: v2.8.1  
 Last Updated: 2026-08-27
 
+**wasm-vm worker** — boot a Linux-in-WASM guest in a V8 isolate and serve it over HTTP, with an operator console and a container rootfs. Boot + console:
+
+[`website/media/nano-rs-boot-unkernel.mp4`](website/media/nano-rs-boot-unkernel.mp4)
+
+<video src="website/media/nano-rs-boot-unkernel.mp4" controls width="720"></video>
+
+Build: `cargo build --features wasm-vm`. See [wasm-vm worker](docs/wasm-vm.md).
+
 ## Executive Summary
 
 NANO is a multi-tenant JavaScript and WASM edge runtime based on V8 isolates. One OS process hosts multiple isolated apps with:
@@ -208,9 +216,22 @@ restore an isolate from a baked heap blob. See
 - Request timeouts enforced per-isolate
 - Memory limits enforced per-isolate
 
+## wasm-vm worker
+
+A worker mode that boots an unkernel (Linux-in-WASM) guest inside a V8 isolate
+and serves it over HTTP (`vm.fetch`), with an optional operator console and a
+container rootfs mounted as an erofs distro. Enables sandboxed and non-JS
+workers. Not a container runtime: no OCI CMD execution, no orchestration;
+request/response bodies are buffered. Built with `cargo build --features
+wasm-vm`.
+
+See **[wasm-vm worker](docs/wasm-vm.md)** for the image pipeline, manifest, and
+console; `docs/unkernel-worker-feasibility.md` for the design.
+
 ## Documentation
 
 - **[API Reference](docs/API.md)** — JavaScript globals, WebCrypto, WinterTC APIs
+- **[wasm-vm worker](docs/wasm-vm.md)** — Linux-in-WASM worker: image build, manifest, console (feature `wasm-vm`)
 - **[WebSocket](docs/WEBSOCKET.md)** — WebSocket upgrade flow, WebSocketPair API, limits
 - **[CLI Reference](docs/CLI.md)** — Command-line interface and commands
 - **[Configuration](docs/CONFIG.md)** — Configuration schema and options

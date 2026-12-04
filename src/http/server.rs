@@ -29,7 +29,88 @@ use crate::http::router::{
     dispatch_to_worker_pool, AppState, HandlerType, RouteTarget, VirtualHostRouter,
 };
 use crate::signal::ShutdownState;
+#[cfg(feature = "wasm-vm")]
+use crate::worker::wasm_vm::WasmVmPool;
 use crate::vfs::{loader::load_directory_to_vfs, IsolateVfs, MemoryBackend, VfsNamespace};
+
+/// Build a tab app's `WasmVmPool` and its `Tab` route from the app's manifest.
+///
+/// Relative manifest paths resolve against the process working directory (pass
+/// absolute paths in the manifest to avoid ambiguity). The pool is inserted into
+/// `wasm_vm_pools`; the returned route points the hostname at it.
+#[cfg(feature = "wasm-vm")]
+fn build_wasm_vm_route(
+    app: &crate::config::AppConfig,
+    wasm_vm_pools: &mut std::collections::HashMap<String, Arc<WasmVmPool>>,
+) -> Result<RouteTarget> {
+    use crate::worker::wasm_vm::WASM_VM_HEAP_LIMIT_BYTES_MIN;
+
+    let manifest = app
+        .wasm_vm
+        .as_ref()
+        .context("tab app has no `tab` manifest")?;
+    let image = manifest
+        .load_image(None)
+        .with_context(|| format!("loading tab image for '{}'", app.hostname))?;
+
+    // Respect the app's configured memory, floored at the tab minimum.
+    let heap_limit_bytes =
+        ((app.limits.memory_mb as usize) * 1024 * 1024).max(WASM_VM_HEAP_LIMIT_BYTES_MIN);
+    let worker_count = app.limits.workers.max(1);
+    let pool = WasmVmPool::new(app.hostname.clone(), worker_count, image, heap_limit_bytes);
+    wasm_vm_pools.insert(app.hostname.clone(), Arc::new(pool));
+
+    Ok(RouteTarget {
+        hostname: app.hostname.clone(),
+        handler_type: HandlerType::WasmVm {
+            hostname: app.hostname.clone(),
+        },
+    })
+}
+
+/// Build the console registry from console-enabled tab apps and, if any exist,
+/// spawn the read-only operator console control socket. Does nothing when no tab
+/// app opted in, so the socket is never created for a plain deployment. Unix-only
+/// (the control socket is a Unix-domain socket); server-mode tabs still run on
+/// non-unix, just without a console.
+#[cfg(all(feature = "wasm-vm", unix))]
+fn spawn_console_control(
+    wasm_vm_pools: &std::collections::HashMap<String, Arc<WasmVmPool>>,
+    apps: &[crate::config::AppConfig],
+) {
+    use crate::worker::wasm_vm::{default_control_socket, serve_console_control, ConsoleRegistry};
+
+    let mut registry: ConsoleRegistry = std::collections::HashMap::new();
+    for app in apps {
+        let enabled = app
+            .wasm_vm
+            .as_ref()
+            .map(|t| t.console_enabled)
+            .unwrap_or(false);
+        if !enabled {
+            continue;
+        }
+        if let Some(pool) = wasm_vm_pools.get(&app.hostname) {
+            registry.insert(app.hostname.clone(), pool.console_hub());
+        }
+    }
+    if registry.is_empty() {
+        return;
+    }
+
+    let socket_path = default_control_socket();
+    let registry = Arc::new(registry);
+    tracing::info!(
+        "tab console enabled for {} app(s); control socket at {}",
+        registry.len(),
+        socket_path.display()
+    );
+    tokio::spawn(async move {
+        if let Err(e) = serve_console_control(registry, socket_path).await {
+            tracing::error!("console control socket failed: {}", e);
+        }
+    });
+}
 
 /// Create a TCP listener with SO_REUSEADDR enabled for quick port reuse
 ///
@@ -616,8 +697,28 @@ pub async fn start_server_with_config(
     };
     let mut router = VirtualHostRouter::new(default_target);
 
+    // Tab worker pools, built below from any tab apps, injected into AppState.
+    #[cfg(feature = "wasm-vm")]
+    let mut wasm_vm_pools: std::collections::HashMap<String, Arc<WasmVmPool>> =
+        std::collections::HashMap::new();
+
     // Register routes for each app in config
     for app in &nano_config.apps {
+        // Tab apps take a separate path: build a WasmVmPool and a Tab route.
+        #[cfg(feature = "wasm-vm")]
+        if app.is_wasm_vm() {
+            match build_wasm_vm_route(app, &mut wasm_vm_pools) {
+                Ok(target) => {
+                    router.register(app.hostname.clone(), target);
+                    tracing::info!("Registered tab app '{}'", app.hostname);
+                }
+                Err(e) => {
+                    tracing::error!("Failed to set up tab app '{}': {:#}", app.hostname, e);
+                }
+            }
+            continue;
+        }
+
         let target = if let Some(ref _sliver_path) = app.sliver {
             // Sliver-based app (entrypoint type detection for sliver entrypoint)
             use crate::http::router::detect_entrypoint_type;
@@ -761,6 +862,8 @@ pub async fn start_server_with_config(
             HandlerType::StaticDir { .. } => "static-dir",
             HandlerType::StaticResponse(_) => "static-response",
             HandlerType::VfsStaticFiles { .. } => "vfs-static",
+            #[cfg(feature = "wasm-vm")]
+            HandlerType::WasmVm { .. } => "wasm_vm",
         };
 
         router.register(app.hostname.clone(), target);
@@ -811,6 +914,10 @@ pub async fn start_server_with_config(
     } else {
         AppState::with_vfs_config(router, workers_per_pool, None, Some(registry_arc))
     };
+    #[cfg(all(feature = "wasm-vm", unix))]
+    spawn_console_control(&wasm_vm_pools, &nano_config.apps);
+    #[cfg(feature = "wasm-vm")]
+    let app_state = app_state.with_wasm_vm_pools(wasm_vm_pools);
     let state = Arc::new(AppStateWithShutdown::new(app_state, shutdown_state));
 
     // Convert server config and serve.
