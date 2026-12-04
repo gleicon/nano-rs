@@ -69,11 +69,13 @@ From your own OCI image (docker + erofs-utils):
 scripts/build-distro-erofs.sh alpine:3.20 alpinedocker app.erofs
 ```
 
-It exports the image's root file system, adds the init/`kw-distro` glue, and runs
-`mkfs.erofs -L kwroot`. The image must be **arm64**, must have an init that
-reaches a console shell (busybox/alpine/debian/ubuntu — not a `FROM scratch`
-single binary), and the tab's `command` starts the workload, not the image's
-`CMD`. This boots a userland; it is not a container runtime.
+It exports the image's root file system, injects a pid1 (`/sbin/init`) that runs
+the image's OCI entrypoint/cmd and keeps a console shell, adds the `kw-distro`
+marker, and runs `mkfs.erofs -L kwroot`. The image must be **arm64** and have
+`/bin/sh` (true for ~all Docker Hub / GHCR base images); a `FROM scratch`
+single-binary image has no shell and is unsupported. The image's own cmd runs
+under the injected init, and the tab's `command` can also drive the console.
+This boots a userland; it is not a container runtime.
 
 ## 4. The manifest
 

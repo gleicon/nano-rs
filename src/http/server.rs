@@ -77,6 +77,7 @@ fn build_wasm_vm_route(
 fn spawn_console_control(
     wasm_vm_pools: &std::collections::HashMap<String, Arc<WasmVmPool>>,
     apps: &[crate::config::AppConfig],
+    shutdown: crate::signal::ShutdownState,
 ) {
     use crate::worker::wasm_vm::{default_control_socket, serve_console_control, ConsoleRegistry};
 
@@ -106,7 +107,7 @@ fn spawn_console_control(
         socket_path.display()
     );
     tokio::spawn(async move {
-        if let Err(e) = serve_console_control(registry, socket_path).await {
+        if let Err(e) = serve_console_control(registry, socket_path, shutdown).await {
             tracing::error!("console control socket failed: {}", e);
         }
     });
@@ -915,7 +916,7 @@ pub async fn start_server_with_config(
         AppState::with_vfs_config(router, workers_per_pool, None, Some(registry_arc))
     };
     #[cfg(all(feature = "wasm-vm", unix))]
-    spawn_console_control(&wasm_vm_pools, &nano_config.apps);
+    spawn_console_control(&wasm_vm_pools, &nano_config.apps, shutdown_state.clone());
     #[cfg(feature = "wasm-vm")]
     let app_state = app_state.with_wasm_vm_pools(wasm_vm_pools);
     let state = Arc::new(AppStateWithShutdown::new(app_state, shutdown_state));

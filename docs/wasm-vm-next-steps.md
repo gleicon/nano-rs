@@ -38,8 +38,8 @@ short Mutex locks (none across await) plus `Relaxed` atomics.
 - `WasmVmPool::dispatch` probes all workers from a round-robin start and rejects
   only when every per-worker `sync_channel` (depth 8) is full or disconnected, so
   a busy worker no longer rejects while another is idle.
-- The console control task is a detached `tokio::spawn` (accept loop), not joined
-  on shutdown. It holds `Arc<ConsoleHub>` after pool shutdown until process exit.
+- The console control task selects accept against a shutdown-flag poll, so it
+  stops with the daemon and removes the control socket on shutdown.
 
 ## Test coverage gaps
 
@@ -49,11 +49,13 @@ short Mutex locks (none across await) plus `Relaxed` atomics.
 - `build-distro-erofs.sh` is verified only for arm64 images with a console shell
   (alpine). Other base images are untested.
 
-## Open items (need a decision)
+## Open items
 
-- `build-distro-erofs.sh` requires an image with `/sbin/init` reaching a console
-  shell. Arbitrary OCI images (no shell/init, non-arm64) are unsupported; closing
-  that gap requires an init shim and is not designed.
+- `build-distro-erofs.sh` injects a pid1 (`/sbin/init`) that runs the image's OCI
+  entrypoint/cmd and keeps a console shell, so any arm64 image with `/bin/sh`
+  boots (verified from `alpine:3.20`). Still unsupported: FROM-scratch /
+  single-static-binary images (no shell) — they would need a static pid1 binary
+  baked in; and complex CMD quoting (tokens are space-joined, not shell-quoted).
 - Example cleanup: `jspi_probe`, `unkernel_boot`, `wasm_vm_fetch_probe` removed
   (superseded by `tests/wasm_vm_live.rs`); `wasm_vm_pool_serve` and
   `wasm_vm_manifest_serve` kept as API usage examples.

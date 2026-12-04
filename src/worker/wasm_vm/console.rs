@@ -343,6 +343,7 @@ mod control {
     pub async fn serve_console_control(
         registry: Arc<ConsoleRegistry>,
         socket_path: PathBuf,
+        shutdown: crate::signal::ShutdownState,
     ) -> std::io::Result<()> {
         crate::assert_precondition!(!registry.is_empty(), "console control served with no hubs");
         // Unix socket paths are bounded by sun_path (104 on macOS, 108 on Linux).
@@ -373,8 +374,22 @@ mod control {
         }
         info!("console control socket listening at {}", socket_path.display());
 
+        // Poll the shutdown flag alongside accept so the task stops with the daemon
+        // (ShutdownState exposes a flag, not a signal). 1s latency is fine for a
+        // control socket.
+        let mut shutdown_tick = tokio::time::interval(std::time::Duration::from_secs(1));
         loop {
-            let (stream, _addr) = listener.accept().await?;
+            let (stream, _addr) = tokio::select! {
+                accepted = listener.accept() => accepted?,
+                _ = shutdown_tick.tick() => {
+                    if shutdown.is_shutting_down() {
+                        info!("console control socket shutting down");
+                        let _ = tokio::fs::remove_file(&socket_path).await;
+                        return Ok(());
+                    }
+                    continue;
+                }
+            };
             // Authorize the peer by uid: only the daemon's own user may attach, even
             // though the 0700 directory should already prevent anyone else binding in.
             match peer_uid(stream.as_raw_fd()) {

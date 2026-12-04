@@ -24,14 +24,19 @@
 #   - erofs-utils (mkfs.erofs):  macOS `brew install erofs-utils`,
 #                                Debian/Ubuntu `apt install erofs-utils`
 #
+# A pid1 manager is injected as /sbin/init (overwriting the image's), so the
+# image does not need its own init; see the injection step below. The image's
+# OCI entrypoint/cmd is run by that init in the background, and a console shell is
+# kept so `nano-rs worker console` and the manifest `command` drive the guest.
+#
 # Limits (by design — not full docker):
 #   - The image MUST be aarch64/arm64 (unkernel is an aarch64 kernel).
-#   - The image MUST have a working /sbin/init that reaches a shell on the console
-#     (busybox/alpine, debian, ubuntu do). A `FROM scratch` single-binary image
-#     has no shell/init and will not boot to a console this way.
-#   - The container's own CMD/ENTRYPOINT is not run as init; a tab's `command`
-#     (injected over the console) starts the workload. This boots the userland;
-#     it is not a container-runtime.
+#   - The image MUST have /bin/sh (true for ~all Docker Hub / GHCR base images).
+#     A FROM-scratch / single-static-binary image has no shell and is unsupported
+#     here (it would need a static pid1 binary baked in).
+#   - Entrypoint/cmd are space-joined from the OCI config; this is not a general
+#     shell quoter, so unusual quoting in a CMD may need a hand-written manifest
+#     command instead. This boots the userland; it is not a full container runtime.
 set -euo pipefail
 
 if [[ $# -ne 3 ]]; then
@@ -65,20 +70,49 @@ CID="$(docker create --platform linux/arm64 "$IMAGE" /bin/sh)"
 trap 'docker rm -f "$CID" >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
 docker export "$CID" | tar -x -C "$ROOT"
 
-# Ensure an init unkernel can run. Most base images ship /sbin/init; fall back to
-# busybox or sh so the guest reaches a console.
-if [[ ! -e "$ROOT/sbin/init" ]]; then
-  mkdir -p "$ROOT/sbin"
-  if [[ -e "$ROOT/bin/busybox" ]]; then
-    ln -sf /bin/busybox "$ROOT/sbin/init"
-  elif [[ -e "$ROOT/bin/sh" ]]; then
-    ln -sf /bin/sh "$ROOT/sbin/init"
-  else
-    echo "error: image has no /sbin/init, /bin/busybox or /bin/sh — cannot boot to a console" >&2
-    exit 1
-  fi
-  echo "added /sbin/init -> $(readlink "$ROOT/sbin/init")" >&2
+# Inject a pid1 manager as /sbin/init, overwriting whatever the image ships, so
+# the guest boots deterministically regardless of the image's own init. It sets
+# up the basic mounts, runs the image's OCI entrypoint/cmd in the background, and
+# execs a console shell on hvc0 so `nano-rs worker console` and the manifest
+# `command` can drive the guest. Requires /bin/sh in the image (true for ~all
+# Docker Hub / GHCR base images: alpine, debian, ubuntu, python, node, …); a
+# FROM-scratch / single-static-binary image has no shell and is not supported by
+# this script (it would need a static pid1 binary baked in instead).
+# Accept a symlink too: /bin/sh is often an absolute symlink (e.g. -> /bin/busybox)
+# whose target resolves inside the guest rootfs, not against the host root, so `-e`
+# alone would wrongly reject it.
+if [[ ! -e "$ROOT/bin/sh" && ! -L "$ROOT/bin/sh" ]]; then
+  echo "error: image has no /bin/sh — cannot inject a shell init (scratch/static-only images unsupported)" >&2
+  exit 1
 fi
+
+# Compose the image's entrypoint + cmd (exec-form tokens, space-joined) from its
+# OCI config. Simple commands join cleanly; this is not a general shell quoter.
+IMAGE_CMD="$(docker inspect --format \
+  '{{range .Config.Entrypoint}}{{.}} {{end}}{{range .Config.Cmd}}{{.}} {{end}}' "$IMAGE" 2>/dev/null \
+  | sed 's/[[:space:]]*$//')"
+
+mkdir -p "$ROOT/sbin"
+# Remove any existing /sbin/init first: it is often a symlink, and redirecting
+# into it would follow the link (writing an absolute host path) and fail.
+rm -f "$ROOT/sbin/init"
+{
+  echo '#!/bin/sh'
+  echo '# wasm-vm pid1: minimal init for an unkernel guest built from an OCI image.'
+  echo 'mount -t proc proc /proc 2>/dev/null'
+  echo 'mount -t sysfs sysfs /sys 2>/dev/null'
+  echo 'mount -t tmpfs tmpfs /tmp 2>/dev/null'
+  echo 'mount -t tmpfs tmpfs /run 2>/dev/null'
+  if [[ -n "$IMAGE_CMD" ]]; then
+    echo '# image entrypoint/cmd from the OCI config, run in the background:'
+    echo "( $IMAGE_CMD ) &"
+  fi
+  echo '# console shell on hvc0 so the operator console and the manifest command'
+  echo '# drive the guest; keeps pid1 alive (its exit would panic the kernel).'
+  echo 'exec /bin/sh'
+} > "$ROOT/sbin/init"
+chmod 0755 "$ROOT/sbin/init"
+echo "injected /sbin/init (pid1); image cmd: ${IMAGE_CMD:-<none>}" >&2
 
 # The distro marker unkernel reads for its name / overlay identity.
 mkdir -p "$ROOT/usr/lib"
