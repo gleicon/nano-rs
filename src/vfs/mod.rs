@@ -49,6 +49,9 @@ pub use s3::{S3Backend, S3Config};
 /// This trait is object-safe and supports async operations for future
 /// backend implementations that may need async I/O (e.g., S3).
 #[async_trait]
+// async_trait expands each method to a boxed future and tags it `#[must_use]`,
+// which is redundant since futures are already must-use.
+#[allow(clippy::double_must_use)]
 pub trait VfsBackend: Send + Sync {
     /// Read file content at the given path
     async fn read(&self, path: &VfsPath) -> VfsResult<Vec<u8>>;
