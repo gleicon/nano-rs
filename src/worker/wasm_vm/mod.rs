@@ -215,8 +215,9 @@ fn run_boot<T>(
     let params = v8::CreateParams::default().heap_limits(0, config.heap_limit_bytes);
     let mut isolate = v8::Isolate::new(params);
     // A guest can exhaust the V8 heap; without a near-heap-limit callback V8
-    // aborts the whole process (DoS). Terminate the guest instead.
-    install_heap_guard(&mut isolate);
+    // aborts the whole process (DoS). Terminate the guest instead. Kept alive for
+    // the whole run; `tripped()` forces the run to be treated as failed.
+    let heap_guard = install_heap_guard(&mut isolate, config.heap_limit_bytes);
     // Hard wall-clock backstop: the event loop checks the deadline only between
     // pumps, so a guest wedged inside one pump would never yield. The watchdog
     // terminates execution past the budget (reused CPU-time guard). Dropped at
@@ -249,7 +250,10 @@ fn run_boot<T>(
     let platform = v8::V8::get_current_platform();
     let boot_start = Instant::now();
     let deadline = boot_start + Duration::from_millis(config.boot_timeout_ms);
-    let completed = drive_event_loop(&mut cs, &platform, deadline, config.boot_timeout_ms);
+    // A heap-guard trip means the guest hit the V8 ceiling and was terminated;
+    // never report it as completed, whatever the done flag says.
+    let completed =
+        drive_event_loop(&mut cs, &platform, deadline, config.boot_timeout_ms) && !heap_guard.tripped();
     tracing::info!(
         "exec tab image ran in {} ms ({})",
         boot_start.elapsed().as_millis(),
@@ -261,36 +265,69 @@ fn run_boot<T>(
     Ok(result)
 }
 
+/// Per-isolate state for the near-heap-limit guard. Lives in a `Box` the guest
+/// owns; the callback holds a raw pointer into it. `tripped` latches true the
+/// first time the guard fires and is never cleared, so a guest that ever hit the
+/// heap ceiling is always treated as poisoned and recycled — independent of
+/// whether the request completed or whether `CpuTimeoutGuard` later cancels its
+/// own termination.
+pub(super) struct HeapGuard {
+    isolate: *mut v8::Isolate,
+    limit_bytes: usize,
+    tripped: std::sync::atomic::AtomicBool,
+}
+
+impl HeapGuard {
+    /// True once the heap guard has fired for this isolate (latched).
+    pub(super) fn tripped(&self) -> bool {
+        self.tripped.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
 /// Register a near-heap-limit callback that terminates the guest when it
 /// approaches the V8 heap ceiling, instead of letting V8 abort the process on
-/// OOM. The callback returns a raised limit so V8 keeps running long enough for
-/// `terminate_execution` to unwind; the guest is then torn down as a failed
-/// boot/request and recycled.
-pub(super) fn install_heap_guard(isolate: &mut v8::Isolate) {
-    // SAFETY: `data` is this isolate's pointer, valid for its whole life (the
-    // guest lives on this thread and the isolate is not moved).
+/// OOM. Returns the guard state; the caller keeps it alive for the isolate's
+/// life and checks `tripped()` to recycle a poisoned guest.
+pub(super) fn install_heap_guard(isolate: &mut v8::Isolate, limit_bytes: usize) -> Box<HeapGuard> {
+    let guard = Box::new(HeapGuard {
+        isolate: isolate as *mut v8::Isolate,
+        limit_bytes,
+        tripped: std::sync::atomic::AtomicBool::new(false),
+    });
+
+    // SAFETY: `data` points into `guard`'s heap allocation, which the caller keeps
+    // alive for the isolate's whole life (and past it — the isolate is dropped
+    // first). The callback runs synchronously on this thread during allocation.
     // `terminate_execution` is idempotent and safe from any thread.
     unsafe extern "C" fn near_limit(
         data: *mut std::ffi::c_void,
         current: usize,
         _initial: usize,
     ) -> usize {
-        let iso = data as *mut v8::Isolate;
-        if let Some(i) = iso.as_ref() {
+        let st = &*(data as *const HeapGuard);
+        st.tripped.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(i) = st.isolate.as_ref() {
             i.terminate_execution();
         }
         // Must return strictly greater than `current`: a value <= current makes
-        // V8 abort the whole process. So always grant fixed slack over `current`.
-        // The cap is NOT enforced by this return value (that would risk an abort)
-        // but by recycling: terminate_execution halts the guest within a few V8
-        // safepoints, the request does not complete, and the pool disposes the
-        // guest — the raised limit never outlives the one terminated request.
-        // Bounded transient growth before termination lands: a few * slack.
-        const HEAP_SLACK_BYTES: usize = 16 * 1024 * 1024;
-        current + HEAP_SLACK_BYTES
+        // V8 abort the whole process. Grant fixed slack while within a bounded
+        // overshoot of the configured limit; past that, only a small step (still
+        // > current, so no abort). terminate_execution halts the guest within a
+        // few safepoints, so this grows by at most a bounded amount, and the
+        // latched `tripped` flag guarantees the guest is recycled regardless.
+        const SLACK_BYTES: usize = 16 * 1024 * 1024;
+        const MAX_OVERSHOOT_BYTES: usize = 64 * 1024 * 1024;
+        const SMALL_STEP_BYTES: usize = 1024 * 1024;
+        if current < st.limit_bytes + MAX_OVERSHOOT_BYTES {
+            current + SLACK_BYTES
+        } else {
+            current + SMALL_STEP_BYTES
+        }
     }
-    let data = isolate as *mut v8::Isolate as *mut std::ffi::c_void;
+
+    let data = &*guard as *const HeapGuard as *mut std::ffi::c_void;
     isolate.add_near_heap_limit_callback(near_limit, data);
+    guard
 }
 
 /// Bind the five `__`-prefixed host functions onto the global object.

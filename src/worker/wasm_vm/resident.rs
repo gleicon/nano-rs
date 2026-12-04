@@ -117,6 +117,9 @@ pub struct ResidentGuest {
     last_active: Instant,
     requests_served: u64,
     boot_timeout_ms: u64,
+    // Declared after `isolate` so it is dropped after it: the isolate holds a
+    // near-heap-limit callback with a raw pointer into this box.
+    heap_guard: Box<super::HeapGuard>,
 }
 
 impl ResidentGuest {
@@ -150,7 +153,7 @@ impl ResidentGuest {
         let mut isolate = v8::Isolate::new(params);
         // Terminate the guest on heap exhaustion instead of letting V8 abort the
         // process; persists for the resident guest's whole life.
-        super::install_heap_guard(&mut isolate);
+        let heap_guard = super::install_heap_guard(&mut isolate, config.heap_limit_bytes);
 
         // Total image boot time (kernel create + guest init to ready), logged for
         // monitoring/benchmarking.
@@ -161,6 +164,9 @@ impl ResidentGuest {
                 crate::data_plane::CpuTimeoutGuard::new(&mut isolate, config.boot_timeout_ms as u32);
             Self::boot_context(&mut isolate, kernel_wasm, bundle_js, server_command, distro_erofs, config)?
         };
+        if heap_guard.tripped() {
+            return Err(anyhow::anyhow!("resident guest hit the V8 heap limit during boot"));
+        }
         let boot_ms = boot_start.elapsed().as_millis();
         tracing::info!(
             "resident tab image ready in {} ms ({})",
@@ -176,6 +182,7 @@ impl ResidentGuest {
             last_active: now,
             requests_served: 0,
             boot_timeout_ms: config.boot_timeout_ms,
+            heap_guard,
         })
     }
 
@@ -262,32 +269,41 @@ impl ResidentGuest {
         // return, cancelling any pending termination before the next request.
         let _watchdog =
             crate::data_plane::CpuTimeoutGuard::new(&mut self.isolate, boot_timeout_ms as u32);
-        let scope = std::pin::pin!(v8::HandleScope::new(&mut self.isolate));
-        let mut scope = scope.init();
-        let context = v8::Local::new(&scope, &self.context);
-        let mut cs = v8::ContextScope::new(&mut scope, context);
+        let outcome = {
+            let scope = std::pin::pin!(v8::HandleScope::new(&mut self.isolate));
+            let mut scope = scope.init();
+            let context = v8::Local::new(&scope, &self.context);
+            let mut cs = v8::ContextScope::new(&mut scope, context);
 
-        set_global_string(&mut cs, context, "__reqJson", &wire_json);
-        match body {
-            Some(bytes) => super::inject_array_buffer(&mut cs, context, "__reqBody", bytes),
-            None => super::inject_array_buffer(&mut cs, context, "__reqBody", &[]),
-        }
+            set_global_string(&mut cs, context, "__reqJson", &wire_json);
+            match body {
+                Some(bytes) => super::inject_array_buffer(&mut cs, context, "__reqBody", bytes),
+                None => super::inject_array_buffer(&mut cs, context, "__reqBody", &[]),
+            }
 
-        if let Err(e) = super::run_script(&mut cs, "resident-fetch", &build_resident_fetch()) {
-            return request_error(format!("dispatch fetch: {e}"));
-        }
+            if let Err(e) = super::run_script(&mut cs, "resident-fetch", &build_resident_fetch()) {
+                return request_error(format!("dispatch fetch: {e}"));
+            }
 
-        let platform = v8::V8::get_current_platform();
-        let deadline = Instant::now() + Duration::from_millis(boot_timeout_ms);
-        let completed = super::drive_event_loop_until(
-            &mut cs,
-            &platform,
-            deadline,
-            boot_timeout_ms,
-            "__reqDone",
-        );
-
-        let outcome = collect_request(&mut cs, context, completed);
+            let platform = v8::V8::get_current_platform();
+            let deadline = Instant::now() + Duration::from_millis(boot_timeout_ms);
+            let completed = super::drive_event_loop_until(
+                &mut cs,
+                &platform,
+                deadline,
+                boot_timeout_ms,
+                "__reqDone",
+            );
+            collect_request(&mut cs, context, completed)
+        };
+        // If the heap guard fired this request, the guest was terminated and is
+        // poisoned: report the request as not completed so the pool drops the
+        // guest, regardless of what __reqDone / the done flag said.
+        let outcome = if self.heap_guard.tripped() {
+            request_error("resident guest hit the V8 heap limit".to_string())
+        } else {
+            outcome
+        };
         self.last_active = Instant::now();
         self.requests_served += 1;
         outcome
