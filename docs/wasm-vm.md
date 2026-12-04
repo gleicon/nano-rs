@@ -22,10 +22,7 @@ needs: the loader bundle and (optionally) a distro image.
 scripts/wasm-vm-doctor.sh [unkernel-package-dir]
 ```
 
-Report-only (never installs). It checks node/npx (loader bundle), docker +
-`mkfs.erofs` (build a distro from an OCI image), and curl (download a prebuilt
-distro), and prints the exact install command for anything missing. None of
-these are needed to build or run nano itself.
+Report-only (never installs). It checks node/npx (loader bundle), docker or sdme plus `mkfs.erofs` (build a distro from an OCI image), and curl (download a prebuilt distro), and prints the exact install command for anything missing. None of these are needed to build or run nano itself.
 
 Build the binary once:
 
@@ -59,19 +56,19 @@ Prebuilt (curl, checksum-verified against the release index):
 scripts/fetch-wasm-vm-distro.sh <unkernel-package-dir> alpine alpine.erofs
 ```
 
-From your own OCI image (docker + erofs-utils):
+From your own OCI image (docker or sdme, plus erofs-utils):
 
 ```
 scripts/build-distro-erofs.sh alpine:3.20 alpinedocker app.erofs
 ```
 
-It exports the image's root file system, injects a pid1 (`/sbin/init`) that runs
-the image's OCI entrypoint/cmd and keeps a console shell, adds the `kw-distro`
-marker, and runs `mkfs.erofs -L kwroot`. The image must be **arm64** and have
-`/bin/sh` (true for ~all Docker Hub / GHCR base images); a `FROM scratch`
-single-binary image has no shell and is unsupported. The image's own cmd runs
-under the injected init, and the tab's `command` can also drive the console.
-This boots a userland; it is not a container runtime.
+Without docker, the script pulls and exports the image with [sdme](https://github.com/fiorix/sdme) instead; `DISTRO_RUNTIME=docker|sdme` picks one explicitly. sdme runs on Linux as root and pulls for the host architecture, so use an arm64 host, such as an aarch64 Lima VM on Apple Silicon:
+
+```
+sudo DISTRO_RUNTIME=sdme scripts/build-distro-erofs.sh alpine:3.20 alpine app.erofs
+```
+
+It exports the image's root file system, injects a pid1 (`/sbin/init`) that runs unkernel's base setup (`/usr/lib/kw/rc`, `/usr/lib/kw/net`), keeps `kwbox tty serve` running, runs the image's OCI entrypoint/cmd and keeps a console shell, adds the `kw-distro` marker, and runs `mkfs.erofs -L kwroot`. The image must be **arm64** and have `/bin/sh` (true for ~all Docker Hub / GHCR base images); a `FROM scratch` single-binary image has no shell and is unsupported. The image's own cmd runs under the injected init, and the tab's `command` can also drive the console. This boots a userland; it is not a container runtime.
 
 ## 4. The manifest
 

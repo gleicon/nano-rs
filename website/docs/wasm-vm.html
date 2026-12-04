@@ -58,7 +58,7 @@
 
             <section class="mb-10">
                 <h2 class="text-2xl font-bold text-white mb-4">Run a container, step by step</h2>
-                <p class="text-slate-400 mb-4">Requires an unpacked <code class="text-slate-300">unkernel</code> npm package. See <code class="text-slate-300">scripts/wasm-vm-doctor.sh</code> for the build-time tools (node, docker, erofs-utils, curl).</p>
+                <p class="text-slate-400 mb-4">Requires an unpacked <code class="text-slate-300">unkernel</code> npm package. See <code class="text-slate-300">scripts/wasm-vm-doctor.sh</code> for the build-time tools (node, docker or sdme, erofs-utils, curl).</p>
 
                 <ol class="space-y-6">
                     <li>
@@ -69,7 +69,7 @@
                         <div class="text-white font-medium mb-2">2. Build the loader bundle and fetch a distro</div>
                         <div class="bg-slate-900 border border-slate-800 rounded-lg px-4 py-3 overflow-x-auto"><pre class="text-sm text-slate-300">scripts/wasm-vm-setup.sh &lt;unkernel-package-dir&gt; alpine ./out
 # prints kernel / bundle / distro paths</pre></div>
-                        <p class="text-slate-500 text-sm mt-2">Or build a distro from any arm64 OCI image: <code class="text-slate-300">scripts/build-distro-erofs.sh alpine:3.20 alpinedocker out/app.erofs</code> (needs docker + erofs-utils).</p>
+                        <p class="text-slate-500 text-sm mt-2">Or build a distro from any arm64 OCI image: <code class="text-slate-300">scripts/build-distro-erofs.sh alpine:3.20 alpinedocker out/app.erofs</code> (needs docker or sdme, plus erofs-utils).</p>
                     </li>
                     <li>
                         <div class="text-white font-medium mb-2">3. Write a manifest</div>

@@ -20,7 +20,11 @@
 #   <out.erofs>     output image path
 #
 # Requirements:
-#   - docker (used only to export the rootfs; the image is pulled for linux/arm64)
+#   - an image runtime, used only to pull the image and export its rootfs:
+#       docker  the image is pulled for linux/arm64
+#       sdme    Linux only, run as root; pulls for the host arch, so the host
+#               must be arm64 (e.g. an aarch64 Lima VM on Apple Silicon)
+#     DISTRO_RUNTIME=docker|sdme picks one; otherwise docker when present, else sdme.
 #   - erofs-utils (mkfs.erofs):  macOS `brew install erofs-utils`,
 #                                Debian/Ubuntu `apt install erofs-utils`
 #
@@ -51,7 +55,28 @@ if ! [[ "$NAME" =~ ^[a-z0-9]+$ ]]; then
   echo "error: distro-name must match [a-z0-9]+ (got '$NAME')" >&2
   exit 1
 fi
-command -v docker >/dev/null || { echo "error: docker not found" >&2; exit 1; }
+RUNTIME="${DISTRO_RUNTIME:-}"
+if [[ -z "$RUNTIME" ]]; then
+  if command -v docker >/dev/null; then RUNTIME=docker
+  elif command -v sdme >/dev/null; then RUNTIME=sdme
+  else echo "error: no image runtime found (docker or sdme)" >&2; exit 1
+  fi
+fi
+case "$RUNTIME" in
+  docker)
+    command -v docker >/dev/null || { echo "error: docker not found" >&2; exit 1; }
+    ;;
+  sdme)
+    command -v sdme >/dev/null || { echo "error: sdme not found" >&2; exit 1; }
+    [[ $EUID -eq 0 ]] || { echo "error: the sdme runtime needs root; run with sudo" >&2; exit 1; }
+    # sdme has no platform override: it pulls for the host arch.
+    case "$(uname -m)" in
+      aarch64|arm64) ;;
+      *) echo "error: the sdme runtime needs an arm64 host (got $(uname -m)); unkernel is arm64" >&2; exit 1 ;;
+    esac
+    ;;
+  *) echo "error: DISTRO_RUNTIME must be docker or sdme (got '$RUNTIME')" >&2; exit 1 ;;
+esac
 command -v mkfs.erofs >/dev/null || {
   echo "error: mkfs.erofs not found — install erofs-utils (brew install erofs-utils / apt install erofs-utils)" >&2
   exit 1
@@ -60,15 +85,35 @@ command -v mkfs.erofs >/dev/null || {
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 ROOT="$WORK/root"
-mkdir -p "$ROOT"
 
-echo "pulling $IMAGE (linux/arm64) ..." >&2
-docker pull --platform linux/arm64 "$IMAGE" >&2
+if [[ "$RUNTIME" == docker ]]; then
+  mkdir -p "$ROOT"
+  echo "pulling $IMAGE (linux/arm64) ..." >&2
+  docker pull --platform linux/arm64 "$IMAGE" >&2
 
-echo "exporting root file system ..." >&2
-CID="$(docker create --platform linux/arm64 "$IMAGE" /bin/sh)"
-trap 'docker rm -f "$CID" >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
-docker export "$CID" | tar -x -C "$ROOT"
+  echo "exporting root file system ..." >&2
+  CID="$(docker create --platform linux/arm64 "$IMAGE" /bin/sh)"
+  trap 'docker rm -f "$CID" >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
+  docker export "$CID" | tar -x -C "$ROOT"
+else
+  # Import as a plain base rootfs. The guest's pid1 is the init injected below,
+  # so skip sdme's systemd install and force past its missing-systemd refusal.
+  # The rootfs is removed on exit; sdme's OCI blob cache keeps the layers.
+  SDME_FS="kwdistro-$NAME-$$"
+  # sdme needs the registry host in the reference; default to Docker Hub the
+  # way docker does, so both runtimes take the same refs (e.g. alpine:3.20).
+  SDME_REF="$IMAGE"
+  FIRST="${IMAGE%%/*}"
+  if [[ "$IMAGE" != */* || ( "$FIRST" != *.* && "$FIRST" != *:* && "$FIRST" != localhost ) ]]; then
+    SDME_REF="docker.io/$IMAGE"
+  fi
+  echo "importing $SDME_REF with sdme ..." >&2
+  sdme fs import "$SDME_REF" --name "$SDME_FS" --oci-mode base --install-packages no --force >&2
+  trap 'sdme fs rm -f "$SDME_FS" >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
+
+  echo "exporting root file system ..." >&2
+  sdme fs export "fs:$SDME_FS" "$ROOT" --fmt dir >&2
+fi
 
 # Inject a pid1 manager as /sbin/init, overwriting whatever the image ships, so
 # the guest boots deterministically regardless of the image's own init. It sets
@@ -89,7 +134,13 @@ fi
 # Compose the image's command = Entrypoint + Cmd (OCI exec form) with proper
 # shell quoting via jq's @sh, so e.g. ["nginx","-g","daemon off;"] runs intact.
 # Fall back to a space-join when jq is absent (correct only for simple commands).
-if command -v jq >/dev/null 2>&1; then
+# sdme records both in the rootfs metadata, each already shell-quoted.
+if [[ "$RUNTIME" == sdme ]]; then
+  META="$(sdme config get | sed -n 's/^datadir = //p')/fs/.$SDME_FS.meta"
+  EP="$(sed -n 's/^OCI_ENTRYPOINT=//p' "$META")"
+  CMD="$(sed -n 's/^OCI_CMD=//p' "$META")"
+  IMAGE_CMD="$EP${EP:+${CMD:+ }}$CMD"
+elif command -v jq >/dev/null 2>&1; then
   IMAGE_CMD="$(docker inspect --format \
     '{{json .Config.Entrypoint}}{{"\n"}}{{json .Config.Cmd}}' "$IMAGE" 2>/dev/null \
     | jq -rs '((.[0] // []) + (.[1] // [])) | @sh')"
@@ -114,6 +165,11 @@ rm -f "$ROOT/sbin/init"
   echo '# bring up loopback: vm.fetch reaches the guest server over 127.0.0.1,'
   echo '# and the base init that would do this is replaced by this pid1.'
   echo 'ip link set lo up 2>/dev/null || ifconfig lo up 2>/dev/null || true'
+  echo '# unkernel distro contract: run the base rc and net setup (laid over the'
+  echo '# image at boot) and keep kwbox tty serve running for exec/spawn/mounts.'
+  echo '[ -x /usr/lib/kw/rc ] && /usr/lib/kw/rc'
+  echo '[ -x /usr/lib/kw/net ] && /usr/lib/kw/net'
+  echo '[ -x /usr/bin/kwbox ] && ( while :; do /usr/bin/kwbox tty serve; done ) &'
   if [[ -n "$IMAGE_CMD" ]]; then
     echo '# image entrypoint/cmd from the OCI config, run in the background:'
     echo "( $IMAGE_CMD ) &"

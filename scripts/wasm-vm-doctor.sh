@@ -58,9 +58,11 @@ if command -v docker >/dev/null 2>&1; then
   else
     bad "docker present but its daemon is not reachable — start Docker"
   fi
+elif command -v sdme >/dev/null 2>&1; then
+  ok "sdme ($(sdme --version 2>/dev/null | head -1); build-distro-erofs.sh uses it when docker is absent; run as root)"
 else
-  bad "docker — needed to export an image's root file system"
-  note "install: $INSTALL docker       (or Docker Desktop on macOS)"
+  bad "docker or sdme — needed to export an image's root file system"
+  note "install: $INSTALL docker       (or Docker Desktop on macOS; or sdme on arm64 Linux)"
 fi
 if command -v mkfs.erofs >/dev/null 2>&1; then
   ok "mkfs.erofs ($(mkfs.erofs --version 2>&1 | head -1))"
