@@ -206,13 +206,14 @@ fn exec_worker_loop(
                 .with_header("content-type", "text/plain; charset=utf-8")
                 .with_body(outcome.guest_output),
             Ok(outcome) => {
+                // Detail is logged, not returned: the guest is untrusted and its
+                // error text could leak internals to the client.
                 error!("TabWorker {}: guest did not exit cleanly: {}", id, outcome.error);
-                NanoResponse::with_status(500)
-                    .with_body(format!("tab guest did not complete: {}", outcome.error))
+                NanoResponse::with_status(500).with_body("Internal Server Error")
             }
             Err(e) => {
                 error!("TabWorker {}: boot failed: {}", id, e);
-                NanoResponse::with_status(500).with_body(format!("tab boot failed: {e}"))
+                NanoResponse::with_status(500).with_body("Internal Server Error")
             }
         };
         // Receiver gone (client hung up) is the only failure here and is benign.
@@ -282,7 +283,7 @@ fn serve_request(
     let (response, healthy) = match guest.as_mut() {
         Some(g) => serve_one(g, &task.request, image.port),
         None => (
-            NanoResponse::with_status(500).with_body("tab guest boot failed"),
+            NanoResponse::with_status(500).with_body("Internal Server Error"),
             false,
         ),
     };
@@ -423,11 +424,34 @@ fn map_outcome(outcome: WasmVmRequestOutcome) -> NanoResponse {
     }
     let mut response = NanoResponse::with_status(outcome.status).with_body_bytes(outcome.body);
     // Append (not set) so duplicate response headers — notably multiple
-    // set-cookie — are each preserved as their own value.
+    // set-cookie — are each preserved as their own value. The guest is untrusted,
+    // so drop hop-by-hop and framing headers: it must not control the wire framing
+    // (content-length/transfer-encoding would desync against the length nano/hyper
+    // computes from the buffered body) or connection semantics.
     for (name, value) in &outcome.headers {
+        if is_forbidden_guest_header(name) {
+            continue;
+        }
         response = response.with_header_appended(name, value);
     }
     response
+}
+
+/// Hop-by-hop and message-framing response headers an untrusted guest must not
+/// set on the proxied response. nano/hyper recomputes framing from the buffered
+/// body; passing the guest's would allow response smuggling/desync.
+fn is_forbidden_guest_header(name: &str) -> bool {
+    const FORBIDDEN: [&str; 8] = [
+        "content-length",
+        "transfer-encoding",
+        "connection",
+        "keep-alive",
+        "proxy-connection",
+        "upgrade",
+        "te",
+        "trailer",
+    ];
+    FORBIDDEN.iter().any(|f| name.eq_ignore_ascii_case(f))
 }
 
 impl crate::worker::r#trait::WorkerPool for WasmVmPool {

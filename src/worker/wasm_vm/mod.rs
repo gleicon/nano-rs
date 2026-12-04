@@ -214,6 +214,14 @@ fn run_boot<T>(
 
     let params = v8::CreateParams::default().heap_limits(0, config.heap_limit_bytes);
     let mut isolate = v8::Isolate::new(params);
+    // A guest can exhaust the V8 heap; without a near-heap-limit callback V8
+    // aborts the whole process (DoS). Terminate the guest instead.
+    install_heap_guard(&mut isolate);
+    // Hard wall-clock backstop: the event loop checks the deadline only between
+    // pumps, so a guest wedged inside one pump would never yield. The watchdog
+    // terminates execution past the budget (reused CPU-time guard). Dropped at
+    // return, which cancels any pending termination.
+    let _watchdog = crate::data_plane::CpuTimeoutGuard::new(&mut isolate, config.boot_timeout_ms as u32);
 
     let scope = std::pin::pin!(v8::HandleScope::new(&mut isolate));
     let mut scope = scope.init();
@@ -251,6 +259,31 @@ fn run_boot<T>(
     let result = collect(completed, &mut cs);
     host::reset_timers();
     Ok(result)
+}
+
+/// Register a near-heap-limit callback that terminates the guest when it
+/// approaches the V8 heap ceiling, instead of letting V8 abort the process on
+/// OOM. The callback returns a raised limit so V8 keeps running long enough for
+/// `terminate_execution` to unwind; the guest is then torn down as a failed
+/// boot/request and recycled.
+pub(super) fn install_heap_guard(isolate: &mut v8::Isolate) {
+    // SAFETY: `data` is this isolate's pointer, valid for its whole life (the
+    // guest lives on this thread and the isolate is not moved).
+    // `terminate_execution` is idempotent and safe from any thread.
+    unsafe extern "C" fn near_limit(
+        data: *mut std::ffi::c_void,
+        current: usize,
+        _initial: usize,
+    ) -> usize {
+        let iso = data as *mut v8::Isolate;
+        if let Some(i) = iso.as_ref() {
+            i.terminate_execution();
+        }
+        // Raise the limit so V8 does not abort before termination takes effect.
+        current + current / 2 + 8 * 1024 * 1024
+    }
+    let data = isolate as *mut v8::Isolate as *mut std::ffi::c_void;
+    isolate.add_near_heap_limit_callback(near_limit, data);
 }
 
 /// Bind the five `__`-prefixed host functions onto the global object.

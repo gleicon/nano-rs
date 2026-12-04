@@ -36,6 +36,11 @@ pub const WASM_VM_MAX_REQUESTS_DEFAULT: u64 = 10_000;
 /// binding its socket. Bounded so a dead server fails fast, not forever.
 const RESIDENT_FETCH_RETRY_MAX: u32 = 50;
 
+/// Cap on the guest response body copied back to the host. The body is read into
+/// a host `Vec` (not the V8 heap, so the heap-limit guard does not bound it), so
+/// an untrusted guest's oversized response is truncated here to bound host memory.
+const WASM_VM_RESP_BODY_BYTES_MAX: usize = 32 * 1024 * 1024;
+
 /// Cap on the guest console buffer (`__out`) kept in the isolate, in UTF-16 code
 /// units. A resident guest can print to its console indefinitely; without a cap
 /// `__out` grows unbounded for the guest's whole life. Only the most recent
@@ -143,12 +148,19 @@ impl ResidentGuest {
 
         let params = v8::CreateParams::default().heap_limits(0, config.heap_limit_bytes);
         let mut isolate = v8::Isolate::new(params);
+        // Terminate the guest on heap exhaustion instead of letting V8 abort the
+        // process; persists for the resident guest's whole life.
+        super::install_heap_guard(&mut isolate);
 
         // Total image boot time (kernel create + guest init to ready), logged for
         // monitoring/benchmarking.
         let boot_start = Instant::now();
-        let context_global =
-            Self::boot_context(&mut isolate, kernel_wasm, bundle_js, server_command, distro_erofs, config)?;
+        let context_global = {
+            // Wall-clock backstop for a guest that wedges inside a pump during boot.
+            let _watchdog =
+                crate::data_plane::CpuTimeoutGuard::new(&mut isolate, config.boot_timeout_ms as u32);
+            Self::boot_context(&mut isolate, kernel_wasm, bundle_js, server_command, distro_erofs, config)?
+        };
         let boot_ms = boot_start.elapsed().as_millis();
         tracing::info!(
             "resident tab image ready in {} ms ({})",
@@ -245,6 +257,11 @@ impl ResidentGuest {
         };
 
         let boot_timeout_ms = self.boot_timeout_ms;
+        // Wall-clock backstop per request: terminate a guest that wedges inside a
+        // pump (the event loop only checks the deadline between pumps). Dropped at
+        // return, cancelling any pending termination before the next request.
+        let _watchdog =
+            crate::data_plane::CpuTimeoutGuard::new(&mut self.isolate, boot_timeout_ms as u32);
         let scope = std::pin::pin!(v8::HandleScope::new(&mut self.isolate));
         let mut scope = scope.init();
         let context = v8::Local::new(&scope, &self.context);
@@ -440,7 +457,9 @@ fn read_global_bytes(
         Ok(a) => a,
         Err(_) => return Vec::new(),
     };
-    let len = array.byte_length();
+    // Truncate an oversized guest body before allocating: `byte_length` is
+    // guest-controlled, so cap both the loop bound and the pre-allocation.
+    let len = array.byte_length().min(WASM_VM_RESP_BODY_BYTES_MAX);
     let offset = array.byte_offset();
     let Some(buffer) = array.buffer(&nested) else {
         return Vec::new();
