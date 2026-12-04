@@ -114,6 +114,11 @@ rm -f "$ROOT/sbin/init"
   echo '# bring up loopback: vm.fetch reaches the guest server over 127.0.0.1,'
   echo '# and the base init that would do this is replaced by this pid1.'
   echo 'ip link set lo up 2>/dev/null || ifconfig lo up 2>/dev/null || true'
+  echo '# unkernel distro contract: run the base rc and net setup (laid over the'
+  echo '# image at boot) and keep kwbox tty serve running for exec/spawn/mounts.'
+  echo '[ -x /usr/lib/kw/rc ] && /usr/lib/kw/rc'
+  echo '[ -x /usr/lib/kw/net ] && /usr/lib/kw/net'
+  echo '[ -x /usr/bin/kwbox ] && ( while :; do /usr/bin/kwbox tty serve; done ) &'
   if [[ -n "$IMAGE_CMD" ]]; then
     echo '# image entrypoint/cmd from the OCI config, run in the background:'
     echo "( $IMAGE_CMD ) &"
