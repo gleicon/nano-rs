@@ -1,6 +1,6 @@
 # NANO Runtime Technical Documentation
 
-Version: v2.9.0  
+Version: v2.9.1  
 Last Updated: 2026-12-04
 
 **wasm-vm worker** — boot a Linux-in-WASM guest in a V8 isolate and serve it over HTTP, with an operator console and a container rootfs. Boot + console:

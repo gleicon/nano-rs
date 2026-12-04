@@ -1753,7 +1753,7 @@ dependencies = [
 
 [[package]]
 name = "nano-rs"
-version = "2.9.0"
+version = "2.9.1"
 dependencies = [
  "anyhow",
  "async-trait",
