@@ -273,14 +273,20 @@ pub(super) fn install_heap_guard(isolate: &mut v8::Isolate) {
     unsafe extern "C" fn near_limit(
         data: *mut std::ffi::c_void,
         current: usize,
-        _initial: usize,
+        initial: usize,
     ) -> usize {
         let iso = data as *mut v8::Isolate;
         if let Some(i) = iso.as_ref() {
             i.terminate_execution();
         }
-        // Raise the limit so V8 does not abort before termination takes effect.
-        current + current / 2 + 8 * 1024 * 1024
+        // One-time fixed slack over the configured limit so V8 does not abort
+        // before termination unwinds. Capped at `initial + slack` regardless of
+        // how many times V8 re-invokes this, so a guest allocating in a loop
+        // cannot ratchet the limit up and defeat the cap. The terminated guest's
+        // request does not complete, so the pool recycles it (never reused with a
+        // raised limit).
+        const HEAP_SLACK_BYTES: usize = 16 * 1024 * 1024;
+        (current + HEAP_SLACK_BYTES).min(initial + HEAP_SLACK_BYTES)
     }
     let data = isolate as *mut v8::Isolate as *mut std::ffi::c_void;
     isolate.add_near_heap_limit_callback(near_limit, data);
