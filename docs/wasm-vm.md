@@ -50,8 +50,9 @@ edit it there). The kernel wasm you point the manifest at is the package's
 ## 3. A distro image (optional, for a real container)
 
 Without a distro the guest is the base busybox shell. With one it boots a real
-userland (Alpine with `apk`, Debian, …). A distro is an erofs labelled `kwroot`
-with an arm64 user space, `/bin/sh`, `/sbin/init`, and `/usr/lib/kw-distro`.
+userland (Alpine with `apk`, nginx, …). A distro is an erofs labelled `kwroot`
+(block size 4096) with an arm64 busybox user space, `/sbin/init` → busybox, and
+the kw `/etc/inittab`. `build-distro-erofs.sh` adds the init glue to an OCI image.
 
 Prebuilt (curl, checksum-verified against the release index):
 
@@ -62,16 +63,19 @@ scripts/fetch-wasm-vm-distro.sh <unkernel-package-dir> alpine alpine.erofs
 From your own OCI image (docker + erofs-utils):
 
 ```
-scripts/build-distro-erofs.sh alpine:3.20 alpinedocker app.erofs
+scripts/build-distro-erofs.sh nginx:alpine nginx nginx.erofs
 ```
 
-It exports the image's root file system, injects a pid1 (`/sbin/init`) that runs
-the image's OCI entrypoint/cmd and keeps a console shell, adds the `kw-distro`
-marker, and runs `mkfs.erofs -L kwroot`. The image must be **arm64** and have
-`/bin/sh` (true for ~all Docker Hub / GHCR base images); a `FROM scratch`
-single-binary image has no shell and is unsupported. The image's own cmd runs
-under the injected init, and the tab's `command` can also drive the console.
-This boots a userland; it is not a container runtime.
+It pulls the `linux/arm64` image, exports its root file system, points
+`/sbin/init` at busybox and installs the kw `/etc/inittab` (which starts the
+guest agent `kwbox tty serve` and networking — these live in unkernel's base
+layer and show through the overlay), adds the `/usr/lib/kw-distro` marker, and
+runs `mkfs.erofs -b 4096 -L kwroot` (block size must be <= the guest page size).
+The image must be **arm64** and **busybox/alpine-based** (its init reads
+`/etc/inittab`): alpine, nginx:alpine, python:alpine, node:alpine, redis:alpine,
+… A `FROM scratch` or non-busybox (systemd/sysvinit) image is unsupported. The
+manifest `command` starts the workload. This boots a userland; it is not a full
+container runtime.
 
 ## 4. The manifest
 
@@ -81,12 +85,12 @@ This boots a userland; it is not a container runtime.
     "hostname": "app.local",
     "entrypoint": "",
     "wasm_vm": {
-      "kernel": "/abs/unkernel.wasm",
+      "kernel": "/abs/package/dist/unkernel.wasm",
       "bundle": "/abs/unkernel.bundle.fetch.js",
-      "distro": "/abs/app.erofs",
-      "command": "echo UP; BODY='hello'; while true; do printf \"HTTP/1.1 200 OK\\r\\nContent-Length: ${#BODY}\\r\\nConnection: close\\r\\n\\r\\n$BODY\" | nc -l -p 8080; done &",
+      "distro": "/abs/nginx.erofs",
+      "command": "/docker-entrypoint.sh nginx -g 'daemon off;' &",
       "mode": "server",
-      "port": 8080,
+      "port": 80,
       "idle_timeout_secs": 300,
       "max_lifetime_secs": 3600,
       "max_requests": 10000,
@@ -178,9 +182,9 @@ Operational notes:
   accordingly (a Debian distro is ~78 MB).
 - Not a container runtime: no image layers at run time, no orchestration. The
   injected pid1 runs the image's entrypoint/cmd and boots a userland.
-- `FROM scratch` / single-static-binary images (no `/bin/sh`) are not supported.
-- Images are arm64 (the unkernel kernel is arm64); build distro images from arm64
-  image variants.
+- Images must be arm64 and busybox/alpine-based (the distro init reads
+  `/etc/inittab`). `FROM scratch` and non-busybox (systemd/sysvinit) images are
+  not supported.
 
 ## Troubleshooting
 

@@ -57,50 +57,52 @@
             </section>
 
             <section class="mb-10">
-                <h2 class="text-2xl font-bold text-white mb-4">Run a container, step by step</h2>
-                <p class="text-slate-400 mb-4">Requires an unpacked <code class="text-slate-300">unkernel</code> npm package. See <code class="text-slate-300">scripts/wasm-vm-doctor.sh</code> for the build-time tools (node, docker, erofs-utils, curl).</p>
+                <h2 class="text-2xl font-bold text-white mb-4">Example: run the nginx container</h2>
+                <p class="text-slate-400 mb-4">End to end: a distro built from the <code class="text-slate-300">nginx:alpine</code> Docker image, served over HTTP through <code class="text-slate-300">vm.fetch</code>. Build-time tools (node, docker, erofs-utils, curl, jq): <code class="text-slate-300">scripts/wasm-vm-doctor.sh</code>. Needs an unpacked <code class="text-slate-300">unkernel</code> npm package (<code class="text-slate-300">npm pack unkernel &amp;&amp; tar -xzf unkernel-*.tgz</code>) for the kernel wasm and loader bundle.</p>
 
                 <ol class="space-y-6">
                     <li>
-                        <div class="text-white font-medium mb-2">1. Build the binary with the feature</div>
-                        <div class="bg-slate-900 border border-slate-800 rounded-lg px-4 py-3 overflow-x-auto"><pre class="text-sm text-slate-300">cargo build --features wasm-vm --bin nano-rs</pre></div>
+                        <div class="text-white font-medium mb-2">1. Build nano and the loader bundle</div>
+                        <div class="bg-slate-900 border border-slate-800 rounded-lg px-4 py-3 overflow-x-auto"><pre class="text-sm text-slate-300">cargo build --features wasm-vm --bin nano-rs
+scripts/build-wasm-vm-bundle.sh package unkernel.bundle.fetch.js</pre></div>
                     </li>
                     <li>
-                        <div class="text-white font-medium mb-2">2. Build the loader bundle and fetch a distro</div>
-                        <div class="bg-slate-900 border border-slate-800 rounded-lg px-4 py-3 overflow-x-auto"><pre class="text-sm text-slate-300">scripts/wasm-vm-setup.sh &lt;unkernel-package-dir&gt; alpine ./out
-# prints kernel / bundle / distro paths</pre></div>
-                        <p class="text-slate-500 text-sm mt-2">Or build a distro from any arm64 OCI image: <code class="text-slate-300">scripts/build-distro-erofs.sh alpine:3.20 alpinedocker out/app.erofs</code> (needs docker + erofs-utils).</p>
+                        <div class="text-white font-medium mb-2">2. Build a distro from the nginx image</div>
+                        <div class="bg-slate-900 border border-slate-800 rounded-lg px-4 py-3 overflow-x-auto"><pre class="text-sm text-slate-300">scripts/build-distro-erofs.sh nginx:alpine nginx nginx.erofs</pre></div>
+                        <p class="text-slate-500 text-sm mt-2">Pulls the <code class="text-slate-300">linux/arm64</code> image, sets <code class="text-slate-300">/sbin/init</code> to busybox with the kw inittab, and writes a <code class="text-slate-300">kwroot</code> erofs (block size 4096). Use any arm64 busybox/alpine-based image.</p>
                     </li>
                     <li>
-                        <div class="text-white font-medium mb-2">3. Write a manifest</div>
+                        <div class="text-white font-medium mb-2">3. Write the manifest (nginx.json)</div>
                         <div class="bg-slate-900 border border-slate-800 rounded-lg px-4 py-3 overflow-x-auto"><pre class="text-sm text-slate-300">{
   "apps": [{
-    "hostname": "app.local",
+    "hostname": "nginx.local",
     "entrypoint": "",
     "wasm_vm": {
-      "kernel": "/abs/out/.../unkernel.wasm",
-      "bundle": "/abs/out/unkernel.bundle.fetch.js",
-      "distro": "/abs/out/alpine.erofs",
-      "command": "BODY=hello; while true; do printf \"HTTP/1.1 200 OK\\r\\nContent-Length: ${#BODY}\\r\\nConnection: close\\r\\n\\r\\n$BODY\" | nc -l -p 8080; done &",
-      "mode": "server", "port": 8080,
-      "console_enabled": true, "console_allow_write": true, "eager_boot": true
+      "kernel": "/abs/package/dist/unkernel.wasm",
+      "bundle": "/abs/unkernel.bundle.fetch.js",
+      "distro": "/abs/nginx.erofs",
+      "command": "/docker-entrypoint.sh nginx -g 'daemon off;' &",
+      "mode": "server", "port": 80, "eager_boot": true
     },
-    "limits": { "memory_mb": 512, "workers": 1, "timeout_secs": 60 }
+    "limits": { "memory_mb": 1024, "workers": 1, "timeout_secs": 60 }
   }],
   "server": { "port": 8100, "host": "127.0.0.1" }
 }</pre></div>
-                        <p class="text-slate-500 text-sm mt-2"><code class="text-slate-300">/</code> is a read-only overlay; write to <code class="text-slate-300">/tmp</code>. <code class="text-slate-300">console_enabled</code> requires <code class="text-slate-300">workers: 1</code>.</p>
+                        <p class="text-slate-500 text-sm mt-2"><code class="text-slate-300">command</code> starts the image's workload (here nginx's entrypoint); <code class="text-slate-300">port</code> is the port it listens on. Raise <code class="text-slate-300">memory_mb</code> for large images.</p>
                     </li>
                     <li>
                         <div class="text-white font-medium mb-2">4. Run and reach it</div>
-                        <div class="bg-slate-900 border border-slate-800 rounded-lg px-4 py-3 overflow-x-auto"><pre class="text-sm text-slate-300">nano-rs run --config app.json
+                        <div class="bg-slate-900 border border-slate-800 rounded-lg px-4 py-3 overflow-x-auto"><pre class="text-sm text-slate-300">nano-rs run --config nginx.json
 # logs: resident wasm-vm image ready in &lt;N&gt; ms (distro)
-curl -H 'Host: app.local' http://127.0.0.1:8100/   # -&gt; hello</pre></div>
+
+curl -H 'Host: nginx.local' http://127.0.0.1:8100/
+# &lt;title&gt;Welcome to nginx!&lt;/title&gt; ... (HTTP 200)</pre></div>
                     </li>
                     <li>
-                        <div class="text-white font-medium mb-2">5. Attach the console (separate terminal)</div>
-                        <div class="bg-slate-900 border border-slate-800 rounded-lg px-4 py-3 overflow-x-auto"><pre class="text-sm text-slate-300">nano-rs worker console app.local              # read-only
-nano-rs worker console app.local --write --raw # interactive; detach Ctrl-]</pre></div>
+                        <div class="text-white font-medium mb-2">5. Attach the console (optional, separate terminal)</div>
+                        <p class="text-slate-500 text-sm mb-2">Set <code class="text-slate-300">"console_enabled": true</code> (and <code class="text-slate-300">"console_allow_write": true</code> to type) in the manifest, with <code class="text-slate-300">workers: 1</code>.</p>
+                        <div class="bg-slate-900 border border-slate-800 rounded-lg px-4 py-3 overflow-x-auto"><pre class="text-sm text-slate-300">nano-rs worker console nginx.local              # read-only
+nano-rs worker console nginx.local --write --raw # interactive; detach Ctrl-]</pre></div>
                         <p class="text-slate-500 text-sm mt-2">In <code class="text-slate-300">--write</code> mode Ctrl-C reaches the guest; detach with Ctrl-]. Run the daemon and console in separate terminals.</p>
                     </li>
                 </ol>
