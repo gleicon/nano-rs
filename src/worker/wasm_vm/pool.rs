@@ -456,13 +456,23 @@ fn is_forbidden_guest_header(name: &str) -> bool {
 
 impl crate::worker::r#trait::WorkerPool for WasmVmPool {
     fn dispatch(&self, task: HandlerTask) -> Result<()> {
+        use std::sync::mpsc::TrySendError;
         let worker_total = self.senders.len();
         crate::assert_precondition!(worker_total > 0, "tab pool has no workers to dispatch to");
-        let index = self.next_worker.fetch_add(1, Ordering::Relaxed) % worker_total;
-        crate::assert_invariant!(index < worker_total, "tab pool worker index out of range");
-        self.senders[index]
-            .try_send(task)
-            .map_err(|e| anyhow!("tab pool dispatch to worker {index}: {e}"))
+        // Round-robin start, then probe the remaining workers: a full (or gone)
+        // queue on one worker should not reject the request while another worker
+        // is idle. Reject only when every worker is busy or disconnected.
+        let start = self.next_worker.fetch_add(1, Ordering::Relaxed) % worker_total;
+        let mut task = task;
+        for offset in 0..worker_total {
+            let index = (start + offset) % worker_total;
+            match self.senders[index].try_send(task) {
+                Ok(()) => return Ok(()),
+                Err(TrySendError::Full(returned)) => task = returned,
+                Err(TrySendError::Disconnected(returned)) => task = returned,
+            }
+        }
+        Err(anyhow!("tab pool: all {worker_total} worker(s) busy"))
     }
 
     fn shutdown(mut self) -> Result<()> {

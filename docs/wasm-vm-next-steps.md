@@ -35,10 +35,9 @@ Reviewed; no correctness fix outstanding. The isolate is `!Send` and stays on
 its worker thread; V8 platform init is a `std::sync::Once`; `ConsoleHub` uses
 short Mutex locks (none across await) plus `Relaxed` atomics.
 
-- `WasmVmPool::dispatch` round-robins with `try_send` on a per-worker
-  `sync_channel` (depth 8). A full queue returns `Err` without trying another
-  worker; under uneven load a request can be rejected while a different worker is
-  idle. Candidate change: probe other workers before failing.
+- `WasmVmPool::dispatch` probes all workers from a round-robin start and rejects
+  only when every per-worker `sync_channel` (depth 8) is full or disconnected, so
+  a busy worker no longer rejects while another is idle.
 - The console control task is a detached `tokio::spawn` (accept loop), not joined
   on shutdown. It holds `Arc<ConsoleHub>` after pool shutdown until process exit.
 
@@ -47,8 +46,6 @@ short Mutex locks (none across await) plus `Relaxed` atomics.
 - `tests/wasm_vm_live.rs` is opt-in (env `NANO_WASM_VM_KERNEL`/
   `NANO_WASM_VM_BUNDLE`/`NANO_WASM_VM_DISTRO`); it needs the ~12 MB kernel wasm
   and a bundle, so CI without those skips it.
-- No automated test for the raw-TTY attach path (`RawTty::enable` returns `None`
-  off a TTY, so it is not exercisable without a pty).
 - `build-distro-erofs.sh` is verified only for arm64 images with a console shell
   (alpine). Other base images are untested.
 

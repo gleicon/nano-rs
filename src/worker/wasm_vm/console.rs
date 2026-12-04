@@ -213,14 +213,19 @@ mod control {
     }
 
     impl RawTty {
-        /// Engage raw mode, or `None` if stdin is not a TTY or termios fails.
+        /// Engage raw mode on stdin, or `None` if stdin is not a TTY.
         fn enable() -> Option<Self> {
-            use std::io::IsTerminal;
-            if !std::io::stdin().is_terminal() {
+            Self::enable_fd(libc::STDIN_FILENO)
+        }
+
+        /// Engage raw input mode on `fd`, or `None` if it is not a TTY or termios
+        /// fails. Clears canonical mode, echo, signals and CR->NL; leaves output
+        /// processing on. `fd`-parameterized so it is testable against a pty.
+        fn enable_fd(fd: std::os::unix::io::RawFd) -> Option<Self> {
+            // SAFETY: isatty/tcgetattr accept any fd; `saved` is a POD out-param.
+            if unsafe { libc::isatty(fd) } != 1 {
                 return None;
             }
-            let fd = libc::STDIN_FILENO;
-            // SAFETY: fd 0 is valid; `saved` is a POD out-param for tcgetattr.
             let mut saved: libc::termios = unsafe { std::mem::zeroed() };
             if unsafe { libc::tcgetattr(fd, &mut saved) } != 0 {
                 return None;
@@ -710,6 +715,54 @@ mod control {
         fn incomplete_tail_at_eof_is_replacement() {
             // Lone lead byte with no continuation, flushed at stream end.
             assert_eq!(sanitize(&[&[0xC3][..]]), "\u{FFFD}");
+        }
+
+        // RawTty against a real pty slave: canonical mode, echo, signals and
+        // CR->NL must turn off while the guard is held, and the original termios
+        // must be restored on drop.
+        #[test]
+        fn raw_tty_flips_and_restores_termios() {
+            let mut master: libc::c_int = 0;
+            let mut slave: libc::c_int = 0;
+            // SAFETY: valid out-params; null for name/termios/winsize is allowed.
+            let rc = unsafe {
+                libc::openpty(
+                    &mut master,
+                    &mut slave,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            };
+            assert_eq!(rc, 0, "openpty failed");
+
+            let read_lflag = |fd| {
+                let mut t: libc::termios = unsafe { std::mem::zeroed() };
+                assert_eq!(unsafe { libc::tcgetattr(fd, &mut t) }, 0);
+                (t.c_lflag, t.c_iflag)
+            };
+            let (before_l, _) = read_lflag(slave);
+            assert_ne!(before_l & libc::ICANON, 0, "pty starts in canonical mode");
+
+            {
+                let _guard = RawTty::enable_fd(slave).expect("raw mode on pty slave");
+                let (dl, di) = read_lflag(slave);
+                assert_eq!(dl & (libc::ICANON | libc::ECHO | libc::ISIG | libc::IEXTEN), 0);
+                assert_eq!(di & (libc::ICRNL | libc::IXON), 0);
+            }
+
+            // Canonical mode + echo must be back on after the guard drops (the
+            // pty driver does not report every lflag bit identically across a
+            // get/set cycle, so assert the meaningful flags, not bit-equality).
+            let (after_l, after_i) = read_lflag(slave);
+            assert_ne!(after_l & libc::ICANON, 0, "ICANON restored");
+            assert_ne!(after_l & libc::ECHO, 0, "ECHO restored");
+            assert_ne!(after_i & libc::ICRNL, 0, "ICRNL restored");
+            // SAFETY: both fds are open and owned by this test.
+            unsafe {
+                libc::close(master);
+                libc::close(slave);
+            }
         }
     }
 }
