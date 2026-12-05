@@ -262,7 +262,7 @@ fn server_worker_loop(
             }
             TaskPoll::Tick => {
                 reap_if_expired(id, &lifetime, &stats, &mut guest);
-                idle_tick(idle_tick_ms, &hub, guest.as_mut());
+                idle_tick(id, idle_tick_ms, &hub, &stats, &mut guest);
                 drive_console(&hub, guest.as_mut());
             }
             TaskPoll::Closed => break, // shutdown dropped the sender
@@ -350,17 +350,36 @@ fn next_task(
     }
 }
 
-/// Opt-in idle tick: advance an idle resident guest's background work with a
-/// bounded event-loop pump. A no-op unless `idle_tick_ms` is set, and skipped when
-/// a console is attached (drive_console already pumps for it). The pump budget is
-/// capped at `WASM_VM_IDLE_TICK_PUMP_MS`, so idle CPU per guest stays well under
-/// one core; output produced while unattached is discarded.
-fn idle_tick(idle_tick_ms: Option<u64>, hub: &ConsoleHub, guest: Option<&mut ResidentGuest>) {
+/// Opt-in idle tick: advance an idle resident guest's runnable work with a
+/// bounded, watchdog-protected pump. A no-op unless `idle_tick_ms` is set, and
+/// skipped when a console is attached (drive_console already pumps for it). The
+/// pump budget is capped at `WASM_VM_IDLE_TICK_PUMP_MS`, so idle CPU per guest
+/// stays well under one core; output produced while unattached is discarded.
+///
+/// A guest poisoned during the pump (CPU watchdog fired or heap guard tripped) is
+/// powered off and dropped here, so an unattended idle guest cannot stay wedged or
+/// over-budget — the next request boots a fresh one.
+fn idle_tick(
+    id: u32,
+    idle_tick_ms: Option<u64>,
+    hub: &ConsoleHub,
+    stats: &WasmVmStats,
+    guest: &mut Option<ResidentGuest>,
+) {
     if idle_tick_ms.is_none() || hub.is_attached() {
         return;
     }
-    if let Some(g) = guest {
-        let _ = g.pump_and_drain_console(WASM_VM_IDLE_TICK_PUMP_MS);
+    let healthy = match guest.as_mut() {
+        Some(g) => g.idle_pump(WASM_VM_IDLE_TICK_PUMP_MS),
+        None => return,
+    };
+    if !healthy {
+        // Drop a poisoned guest without powering off: its isolate was terminated
+        // (watchdog/heap), so pumping it again is unsafe — mirror the request path,
+        // which drops an unhealthy guest. The next request boots a fresh one.
+        info!("TabWorker {}: recycling resident guest poisoned during idle tick", id);
+        *guest = None;
+        stats.reaps.fetch_add(1, Ordering::Relaxed);
     }
 }
 

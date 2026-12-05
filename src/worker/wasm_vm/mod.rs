@@ -73,6 +73,14 @@ pub const WASM_VM_IDLE_TICK_MS_MIN: u64 = 100;
 /// Hard upper bound on the event-loop pump burst per idle tick. Bounds the CPU an
 /// idle guest can take: an idle tick advances background work, it never spins.
 pub const WASM_VM_IDLE_TICK_PUMP_MS: u64 = 10;
+/// Slack added to the idle-pump watchdog over the pump budget. The idle pump runs
+/// its *full* budget by design (it never completes early), and the event loop only
+/// checks its wall-clock deadline between pump turns, so a normal pump overshoots
+/// the budget by a few ms. The watchdog must sit well above that overshoot or it
+/// would spuriously terminate healthy guests; it exists only to break a genuinely
+/// runaway synchronous callback (which the between-turn deadline check cannot). At
+/// this margin a true hang is terminated within ~`PUMP_MS + SLACK` ms.
+pub const WASM_VM_IDLE_PUMP_WATCHDOG_SLACK_MS: u64 = 90;
 // The per-tick pump must stay below the minimum tick interval, or an idle guest
 // could pump back-to-back with no gap (a busy loop). Enforced at compile time.
 const _: () = assert!(WASM_VM_IDLE_TICK_PUMP_MS < WASM_VM_IDLE_TICK_MS_MIN);

@@ -362,6 +362,36 @@ impl ResidentGuest {
         .unwrap_or_default()
     }
 
+    /// Advance an idle resident guest with a short, watchdog-protected pump when no
+    /// console is attached (the opt-in idle tick). Returns whether the guest is
+    /// still healthy; `false` means it was poisoned — the CPU watchdog terminated a
+    /// callback that overran the burst, or the heap guard tripped — and the caller
+    /// must recycle it.
+    ///
+    /// Unlike `pump_and_drain_console` (operator-attended, transient), this runs
+    /// continuously and unattended, so it carries the same CPU watchdog + heap-
+    /// poison check as the request path rather than pumping bare. Console output is
+    /// discarded (nobody is attached); `last_active` is deliberately left untouched
+    /// so a request-idle guest still idle-times-out.
+    pub fn idle_pump(&mut self, pump_ms: u64) -> bool {
+        crate::assert_precondition!(pump_ms > 0, "idle pump budget must be positive");
+        let watchdog = crate::data_plane::CpuTimeoutGuard::new(
+            &mut self.isolate,
+            (pump_ms + super::WASM_VM_IDLE_PUMP_WATCHDOG_SLACK_MS) as u32,
+        );
+        {
+            let scope = std::pin::pin!(v8::HandleScope::new(&mut self.isolate));
+            let mut scope = scope.init();
+            let context = v8::Local::new(&scope, &self.context);
+            let mut cs = v8::ContextScope::new(&mut scope, context);
+            let platform = v8::V8::get_current_platform();
+            let deadline = Instant::now() + Duration::from_millis(pump_ms);
+            super::drive_event_loop_until(&mut cs, &platform, deadline, pump_ms, "__neverDone");
+        }
+        // Read the watchdog before it drops (Drop cancels any pending termination).
+        !watchdog.is_terminated() && !self.heap_guard.tripped()
+    }
+
     /// Feed `bytes` to the guest's console stdin (`vm.write`). Root-equivalent —
     /// the caller must have authorized an operator with write access. Bytes are
     /// injected as an ArrayBuffer and decoded guest-side, so arbitrary input
