@@ -49,7 +49,6 @@ pub mod isolate {
 /// handler, so it gets its own (higher) limit ceilings. These are the *maxima* a
 /// tab app's config may request, not defaults; a regular JS app is still bound
 /// by `isolate::HEAP_SIZE_BYTES_MAX` and `execution::TIMEOUT_MS`.
-#[cfg(feature = "wasm-vm")]
 pub mod wasm_vm {
     /// Maximum V8 heap a tab app may request. A booted guest plus its ~12 MB
     /// kernel and working set needs far more than a JS isolate; 2 GiB bounds it.

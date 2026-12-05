@@ -11,7 +11,7 @@ Last Updated: 2026-12-04
 
 <video src="website/media/nano-rs-boot-unkernel.mp4" controls width="720"></video>
 
-Build: `cargo build --features wasm-vm`. See [wasm-vm worker](docs/wasm-vm.md).
+See [wasm-vm worker](docs/wasm-vm.md).
 
 ## Executive Summary
 
@@ -224,8 +224,7 @@ A worker mode that boots an unkernel (Linux-in-WASM) guest inside a V8 isolate
 and serves it over HTTP (`vm.fetch`), with an optional operator console and a
 container rootfs mounted as an erofs distro. Enables sandboxed and non-JS
 workers. Not a container runtime: no OCI CMD execution, no orchestration;
-request/response bodies are buffered. Built with `cargo build --features
-wasm-vm`.
+request/response bodies are buffered. Part of the default `nano` build.
 
 See **[wasm-vm worker](docs/wasm-vm.md)** for the image pipeline, manifest, and
 console; `docs/wasm-vm-architecture.md` for the architecture.
@@ -233,7 +232,7 @@ console; `docs/wasm-vm-architecture.md` for the architecture.
 ## Documentation
 
 - **[API Reference](docs/API.md)** — JavaScript globals, WebCrypto, WinterTC APIs
-- **[wasm-vm worker](docs/wasm-vm.md)** — Linux-in-WASM worker: image build, manifest, console (feature `wasm-vm`)
+- **[wasm-vm worker](docs/wasm-vm.md)** — Linux-in-WASM worker: image build, manifest, console
 - **[WebSocket](docs/WEBSOCKET.md)** — WebSocket upgrade flow, WebSocketPair API, limits
 - **[CLI Reference](docs/CLI.md)** — Command-line interface and commands
 - **[Configuration](docs/CONFIG.md)** — Configuration schema and options

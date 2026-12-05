@@ -2,7 +2,7 @@
 
 The `wasm-vm` worker runs an unkernel (Linux compiled to WebAssembly) guest
 inside a V8 isolate and serves it over HTTP. It is a worker profile alongside the
-JavaScript worker, built with the `wasm-vm` cargo feature. Operator guide:
+JavaScript worker, part of the default `nano` build. Operator guide:
 `docs/wasm-vm.md`.
 
 ## Layers
@@ -70,7 +70,7 @@ adds this to an arm64 busybox/alpine OCI image and writes a `kwroot` erofs
 - **Per-worker console.** Each worker owns a console hub; an operator attaches to
   one worker at a time (`--worker N`), so `console_enabled` works with any
   `workers` count.
-- **Feature-gated.** The default `nano` build contains none of this.
+- **Part of default nano.** Built unconditionally; the console is Unix-only.
 - **Not a container runtime.** It boots a userland and serves HTTP; no image
   layers at run time, no orchestration.
 

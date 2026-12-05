@@ -27,7 +27,6 @@ fn create_test_config() -> nano::config::NanoConfig {
         vfs_backend: nano::config::VfsBackendType::Memory,
         vfs_disk: None,
         vfs_s3: None,
-        #[cfg(feature = "wasm-vm")]
         wasm_vm: None,
     });
 
@@ -59,7 +58,6 @@ fn create_multi_app_config() -> nano::config::NanoConfig {
         vfs_backend: nano::config::VfsBackendType::Memory,
         vfs_disk: None,
         vfs_s3: None,
-        #[cfg(feature = "wasm-vm")]
         wasm_vm: None,
     });
 
@@ -79,7 +77,6 @@ fn create_multi_app_config() -> nano::config::NanoConfig {
         vfs_backend: nano::config::VfsBackendType::Memory,
         vfs_disk: None,
         vfs_s3: None,
-        #[cfg(feature = "wasm-vm")]
         wasm_vm: None,
     });
 
@@ -103,7 +100,6 @@ fn create_config_with_server(port: u16, host: &str) -> nano::config::NanoConfig 
         vfs_backend: nano::config::VfsBackendType::Memory,
         vfs_disk: None,
         vfs_s3: None,
-        #[cfg(feature = "wasm-vm")]
         wasm_vm: None,
     });
 

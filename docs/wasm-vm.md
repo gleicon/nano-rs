@@ -1,7 +1,7 @@
 # wasm-vm worker: running a Linux container in nano
 
 The **wasm-vm** worker boots an unkernel (Linux-in-WASM) guest inside a nano V8
-isolate and serves it over HTTP. Build with the `wasm-vm` cargo feature.
+isolate and serves it over HTTP. It is part of the default `nano` build.
 
 Architecture and internals: `docs/wasm-vm-architecture.md`. Runnable example:
 `examples/wasm-vm/`.
@@ -55,7 +55,7 @@ For the full runnable walkthrough (nginx container, step by step) see
 
 ```
 scripts/wasm-vm-doctor.sh [unkernel-package-dir]   # check build tools (report-only)
-cargo build --features wasm-vm --bin nano-rs
+cargo build --bin nano-rs
 ```
 
 A wasm-vm needs two inputs, both produced at build time (nano needs none of these

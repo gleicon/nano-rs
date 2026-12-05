@@ -109,9 +109,7 @@ pub struct VfsS3Config {
 }
 
 // Tab manifest parsing, validation, and image loading live in config/tab.rs.
-#[cfg(feature = "wasm-vm")]
 mod wasm_vm;
-#[cfg(feature = "wasm-vm")]
 pub use wasm_vm::WasmVmManifest;
 
 /// Application configuration
@@ -147,14 +145,12 @@ pub struct AppConfig {
     pub vfs_s3: Option<VfsS3Config>,
     /// Tab (Linux-in-WASM) image spec. When set, this app is a tab worker and
     /// `entrypoint` is not required.
-    #[cfg(feature = "wasm-vm")]
     #[serde(default)]
     pub wasm_vm: Option<WasmVmManifest>,
 }
 
 impl AppConfig {
     /// True when this app declares a tab image (served by `WasmVmPool`).
-    #[cfg(feature = "wasm-vm")]
     pub fn is_wasm_vm(&self) -> bool {
         self.wasm_vm.is_some()
     }
@@ -172,7 +168,6 @@ impl Default for AppConfig {
             vfs_backend: VfsBackendType::default(),
             vfs_disk: None,
             vfs_s3: None,
-            #[cfg(feature = "wasm-vm")]
             wasm_vm: None,
         }
     }
@@ -392,11 +387,8 @@ pub fn validate_config(
         errors.add(format!("'{}' is not a valid hostname", config.hostname));
     }
 
-    // A tab app declares its image via `tab` and needs no entrypoint.
-    #[cfg(feature = "wasm-vm")]
+    // A wasm-vm app declares its image via `wasm_vm` and needs no entrypoint.
     let requires_entrypoint = !config.is_wasm_vm();
-    #[cfg(not(feature = "wasm-vm"))]
-    let requires_entrypoint = true;
 
     // Validate entrypoint
     if config.entrypoint.is_empty() {
@@ -428,7 +420,6 @@ pub fn validate_config(
     }
 
     // Validate the wasm-vm image spec, if this is a wasm-vm app.
-    #[cfg(feature = "wasm-vm")]
     if let Some(ref wasm_vm) = config.wasm_vm {
         wasm_vm.validate(&mut errors);
     }
@@ -438,7 +429,6 @@ pub fn validate_config(
     // shadowing overrides below are gated, so the JS path is unchanged.
     let memory_min = 16u32;
     let memory_max = crate::limits::isolate::HEAP_SIZE_BYTES_MAX / (1024 * 1024);
-    #[cfg(feature = "wasm-vm")]
     let memory_max = if config.is_wasm_vm() {
         crate::limits::wasm_vm::WASM_VM_HEAP_SIZE_BYTES_MAX / (1024 * 1024)
     } else {
@@ -453,7 +443,6 @@ pub fn validate_config(
 
     let timeout_min = 1u32;
     let timeout_max = crate::limits::execution::TIMEOUT_MS / 1000;
-    #[cfg(feature = "wasm-vm")]
     let timeout_max = if config.is_wasm_vm() {
         crate::limits::wasm_vm::WASM_VM_TIMEOUT_MS / 1000
     } else {
@@ -714,7 +703,6 @@ mod tests {
                     vfs_backend: VfsBackendType::default(),
                     vfs_disk: None,
                     vfs_s3: None,
-                    #[cfg(feature = "wasm-vm")]
                     wasm_vm: None,
                 },
                 AppConfig {
@@ -727,7 +715,6 @@ mod tests {
                     vfs_backend: VfsBackendType::default(),
                     vfs_disk: None,
                     vfs_s3: None,
-                    #[cfg(feature = "wasm-vm")]
                     wasm_vm: None,
                 },
             ],
@@ -755,7 +742,6 @@ mod tests {
                 vfs_backend: VfsBackendType::default(),
                 vfs_disk: None,
                 vfs_s3: None,
-                #[cfg(feature = "wasm-vm")]
                 wasm_vm: None,
             }],
             server: ServerConfigSection::default(),

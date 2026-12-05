@@ -29,7 +29,6 @@ use crate::http::router::{
     dispatch_to_worker_pool, AppState, HandlerType, RouteTarget, VirtualHostRouter,
 };
 use crate::signal::ShutdownState;
-#[cfg(feature = "wasm-vm")]
 use crate::worker::wasm_vm::WasmVmPool;
 use crate::vfs::{loader::load_directory_to_vfs, IsolateVfs, MemoryBackend, VfsNamespace};
 
@@ -38,7 +37,6 @@ use crate::vfs::{loader::load_directory_to_vfs, IsolateVfs, MemoryBackend, VfsNa
 /// Relative manifest paths resolve against the process working directory (pass
 /// absolute paths in the manifest to avoid ambiguity). The pool is inserted into
 /// `wasm_vm_pools`; the returned route points the hostname at it.
-#[cfg(feature = "wasm-vm")]
 fn build_wasm_vm_route(
     app: &crate::config::AppConfig,
     wasm_vm_pools: &mut std::collections::HashMap<String, Arc<WasmVmPool>>,
@@ -73,7 +71,7 @@ fn build_wasm_vm_route(
 /// app opted in, so the socket is never created for a plain deployment. Unix-only
 /// (the control socket is a Unix-domain socket); server-mode tabs still run on
 /// non-unix, just without a console.
-#[cfg(all(feature = "wasm-vm", unix))]
+#[cfg(unix)]
 fn spawn_console_control(
     wasm_vm_pools: &std::collections::HashMap<String, Arc<WasmVmPool>>,
     apps: &[crate::config::AppConfig],
@@ -699,14 +697,12 @@ pub async fn start_server_with_config(
     let mut router = VirtualHostRouter::new(default_target);
 
     // Tab worker pools, built below from any tab apps, injected into AppState.
-    #[cfg(feature = "wasm-vm")]
     let mut wasm_vm_pools: std::collections::HashMap<String, Arc<WasmVmPool>> =
         std::collections::HashMap::new();
 
     // Register routes for each app in config
     for app in &nano_config.apps {
         // Tab apps take a separate path: build a WasmVmPool and a Tab route.
-        #[cfg(feature = "wasm-vm")]
         if app.is_wasm_vm() {
             match build_wasm_vm_route(app, &mut wasm_vm_pools) {
                 Ok(target) => {
@@ -863,7 +859,6 @@ pub async fn start_server_with_config(
             HandlerType::StaticDir { .. } => "static-dir",
             HandlerType::StaticResponse(_) => "static-response",
             HandlerType::VfsStaticFiles { .. } => "vfs-static",
-            #[cfg(feature = "wasm-vm")]
             HandlerType::WasmVm { .. } => "wasm_vm",
         };
 
@@ -915,9 +910,8 @@ pub async fn start_server_with_config(
     } else {
         AppState::with_vfs_config(router, workers_per_pool, None, Some(registry_arc))
     };
-    #[cfg(all(feature = "wasm-vm", unix))]
+    #[cfg(unix)]
     spawn_console_control(&wasm_vm_pools, &nano_config.apps, shutdown_state.clone());
-    #[cfg(feature = "wasm-vm")]
     let app_state = app_state.with_wasm_vm_pools(wasm_vm_pools);
     let state = Arc::new(AppStateWithShutdown::new(app_state, shutdown_state));
 

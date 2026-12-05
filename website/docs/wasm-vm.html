@@ -38,7 +38,7 @@
         <div class="max-w-4xl mx-auto">
             <div class="inline-block text-xs font-mono text-blue-400 border border-blue-500/40 bg-blue-500/10 rounded px-2 py-1 mb-4">Linux-in-WASM worker</div>
             <h1 class="text-4xl font-bold text-white mb-4">wasm-vm worker</h1>
-            <p class="text-lg text-slate-400 mb-8">Boot an unkernel (Linux-in-WASM) guest inside a V8 isolate and serve it over HTTP. A worker mode for sandboxes and non-JS workers. Built with the <code class="text-slate-300">wasm-vm</code> cargo feature.</p>
+            <p class="text-lg text-slate-400 mb-8">Boot an unkernel (Linux-in-WASM) guest inside a V8 isolate and serve it over HTTP. A worker mode for sandboxes and non-JS workers, part of the default <code class="text-slate-300">nano</code> build.</p>
 
             <div class="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden mb-10">
                 <video src="../media/nano-rs-boot-unkernel.mp4" controls playsinline class="w-full block"></video>
@@ -75,7 +75,7 @@
                 <ol class="space-y-6">
                     <li>
                         <div class="text-white font-medium mb-2">1. Build nano and the loader bundle</div>
-                        <div class="bg-slate-900 border border-slate-800 rounded-lg px-4 py-3 overflow-x-auto"><pre class="text-sm text-slate-300">cargo build --features wasm-vm --bin nano-rs
+                        <div class="bg-slate-900 border border-slate-800 rounded-lg px-4 py-3 overflow-x-auto"><pre class="text-sm text-slate-300">cargo build --bin nano-rs
 scripts/build-wasm-vm-bundle.sh package unkernel.bundle.fetch.js</pre></div>
                     </li>
                     <li>

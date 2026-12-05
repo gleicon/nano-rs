@@ -747,7 +747,6 @@ mod tests {
                 vfs_backend: Default::default(),
                 vfs_disk: None,
                 vfs_s3: None,
-                #[cfg(feature = "wasm-vm")]
                 wasm_vm: None,
             },
         );
@@ -791,7 +790,6 @@ mod tests {
             vfs_backend: Default::default(),
             vfs_disk: None,
             vfs_s3: None,
-            #[cfg(feature = "wasm-vm")]
             wasm_vm: None,
         };
 

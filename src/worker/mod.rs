@@ -155,7 +155,6 @@
 
 pub mod app_source;
 pub mod cpu_tracker;
-#[cfg(feature = "wasm-vm")]
 pub mod wasm_vm;
 mod handler_compile;
 pub mod limits;
@@ -171,9 +170,7 @@ pub mod r#trait;
 
 // Re-export types
 pub use app_source::AppSource;
-#[cfg(feature = "wasm-vm")]
 pub use app_source::{WasmVmImage, WasmVmMode};
-#[cfg(feature = "wasm-vm")]
 pub use wasm_vm::{WasmVmLifetime, WasmVmPool};
 pub use cpu_tracker::{CpuTimeError, CpuTimeSnapshot, CpuTracker};
 pub use limits::{HeapStatistics, MemoryLimiter, OomError, RequestMemoryTracker};

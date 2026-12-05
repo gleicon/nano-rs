@@ -2,11 +2,11 @@
 //!
 //! Builds a one-worker WasmVmPool from a real unkernel image, dispatches a single
 //! HandlerTask through the shared WorkerPool trait, and prints the HTTP response
-//! the pool produced from the guest's output. //! with `--features wasm-vm`.
+//! the pool produced from the guest's output.
 //!
 //! Run:
 //!   UNKERNEL_BUNDLE=/abs/unkernel.bundle.js UNKERNEL_WASM=/abs/package/dist/unkernel.wasm \
-//!     cargo run --example wasm_vm_pool_serve --features wasm-vm
+//!     cargo run --example wasm_vm_pool_serve
 
 use nano::http::{NanoHeaders, NanoRequest, NanoUrl};
 use nano::worker::app_source::WasmVmImage;

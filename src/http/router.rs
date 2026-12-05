@@ -43,7 +43,6 @@ use crate::http::{content_type_from_ext, NanoRequest, NanoResponse};
 use crate::logging::create_request_span;
 use crate::metrics::METRICS;
 use crate::worker::{HandlerTask, QueueError, WorkQueue};
-#[cfg(feature = "wasm-vm")]
 use crate::worker::wasm_vm::WasmVmPool;
 use uuid::Uuid;
 
@@ -167,7 +166,6 @@ pub enum HandlerType {
     },
     /// wasm-vm (Linux-in-WASM) app. Dispatched to its `WasmVmPool` in `AppState`,
     /// never served via `handle()` and never routed through the JS `WorkQueue`.
-    #[cfg(feature = "wasm-vm")]
     WasmVm {
         /// Hostname key into `AppState::wasm_vm_pools`.
         hostname: String,
@@ -197,7 +195,6 @@ impl RouteTarget {
             HandlerType::WinterTCHandler(_) | HandlerType::WinterTCSliverHandler { .. } => {
                 unreachable!("JS handlers must be dispatched via the worker pool, not handle()")
             }
-            #[cfg(feature = "wasm-vm")]
             HandlerType::WasmVm { .. } => {
                 unreachable!("Tab handlers must be dispatched via WasmVmPool, not handle()")
             }
@@ -554,7 +551,6 @@ pub struct AppState {
     drain: crate::app::drain::RequestDrain,
     /// Tab worker pools, keyed by hostname. A `HandlerType::WasmVm` route dispatches
     /// here, outside the JS `WorkQueue`. `Arc` so cloning `AppState` stays cheap.
-    #[cfg(feature = "wasm-vm")]
     wasm_vm_pools: Arc<HashMap<String, Arc<WasmVmPool>>>,
 }
 
@@ -592,7 +588,6 @@ impl AppState {
             ))),
             app_registry: None,
             drain: crate::app::drain::RequestDrain::new(),
-            #[cfg(feature = "wasm-vm")]
             wasm_vm_pools: Arc::new(HashMap::new()),
         }
     }
@@ -613,14 +608,12 @@ impl AppState {
             ))),
             app_registry,
             drain: crate::app::drain::RequestDrain::new(),
-            #[cfg(feature = "wasm-vm")]
             wasm_vm_pools: Arc::new(HashMap::new()),
         }
     }
 
     /// Inject the tab worker pools (keyed by hostname). Call at server setup
     /// after building a `WasmVmPool` per tab app. Replaces any existing set.
-    #[cfg(feature = "wasm-vm")]
     pub fn with_wasm_vm_pools(mut self, wasm_vm_pools: HashMap<String, Arc<WasmVmPool>>) -> Self {
         self.wasm_vm_pools = Arc::new(wasm_vm_pools);
         self
@@ -674,7 +667,6 @@ impl AppState {
 /// Mirrors the JS dispatch path (bounded by the app's request timeout) but
 /// against the tab pool map, not the WorkQueue. A boot runs on the pool's
 /// worker thread; this awaits the oneshot the worker fills.
-#[cfg(feature = "wasm-vm")]
 async fn dispatch_to_wasm_vm_pool(
     state: &AppState,
     hostname: &str,
@@ -822,7 +814,6 @@ pub async fn dispatch_to_worker_pool(
     let target = state.router.read().await.resolve(&host).clone();
 
     // Tab apps dispatch to their own WasmVmPool, outside the JS WorkQueue.
-    #[cfg(feature = "wasm-vm")]
     if let HandlerType::WasmVm { hostname: tab_host } = &target.handler_type {
         let response = dispatch_to_wasm_vm_pool(&state, tab_host, nano_request).await;
         let status = response.status();
@@ -845,7 +836,6 @@ pub async fn dispatch_to_worker_pool(
             let nano_response = target.handle(nano_request).await;
             return nano_response.to_axum_response();
         }
-        #[cfg(feature = "wasm-vm")]
         HandlerType::WasmVm { .. } => unreachable!("Tab routes return via dispatch_to_wasm_vm_pool above"),
     };
 

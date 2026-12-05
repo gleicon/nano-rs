@@ -50,7 +50,7 @@ enum Commands {
 
     /// Tab worker operator commands (requires the `wasm-vm` build; the console
     /// attaches over a Unix socket, so this subcommand exists only on unix).
-    #[cfg(all(feature = "wasm-vm", unix))]
+    #[cfg(unix)]
     #[command(subcommand)]
     Worker(WorkerCommand),
 
@@ -59,7 +59,7 @@ enum Commands {
 }
 
 /// Operator commands against a running daemon's tab workers.
-#[cfg(all(feature = "wasm-vm", unix))]
+#[cfg(unix)]
 #[derive(Debug, Subcommand)]
 enum WorkerCommand {
     /// Attach a read-only console to a server-mode tab guest.
@@ -122,7 +122,7 @@ async fn main() -> Result<()> {
             // Execute sliver command
             handle_sliver_command(sliver_cmd).await
         }
-        #[cfg(all(feature = "wasm-vm", unix))]
+        #[cfg(unix)]
         Some(Commands::Worker(worker_cmd)) => handle_worker_command(worker_cmd).await,
         Some(Commands::Version) => {
             // Initialize V8 platform to get the actual engine version
@@ -659,7 +659,7 @@ async fn run_server_with_config(config_path: PathBuf) -> Result<()> {
 }
 
 /// Handle tab worker operator commands.
-#[cfg(all(feature = "wasm-vm", unix))]
+#[cfg(unix)]
 async fn handle_worker_command(cmd: WorkerCommand) -> Result<()> {
     match cmd {
         WorkerCommand::Console { host, worker, socket, raw, write } => {

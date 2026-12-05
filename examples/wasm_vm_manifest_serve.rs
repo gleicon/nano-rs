@@ -2,11 +2,11 @@
 //!   WasmVmManifest -> load_image -> WasmVmPool -> HTTP 200
 //!
 //! The server's router dispatches to the same `WasmVmPool` in production; this
-//! runs it in isolation. Built with `--features wasm-vm`.
+//! runs it in isolation.
 //!
 //! Run:
 //!   UNKERNEL_BUNDLE=/abs/unkernel.bundle.js UNKERNEL_WASM=/abs/package/dist/unkernel.wasm \
-//!     cargo run --example wasm_vm_manifest_serve --features wasm-vm
+//!     cargo run --example wasm_vm_manifest_serve
 
 use nano::config::WasmVmManifest;
 use nano::http::{NanoHeaders, NanoRequest, NanoUrl};

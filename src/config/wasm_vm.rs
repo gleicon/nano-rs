@@ -1,8 +1,7 @@
 //! Tab (Linux-in-WASM) app manifest: parsing, validation, and image loading.
 //!
-//! Split out of the main config module so the tab-specific declarative spec
-//! lives in one place. Gated with the rest of the feature at the `mod wasm_vm`
-//! declaration, so no per-item `#[cfg(feature = "wasm-vm")]` is needed here.
+//! Split out of the main config module so the wasm-vm declarative spec lives in
+//! one place.
 
 use super::ValidationErrors;
 use serde::{Deserialize, Serialize};

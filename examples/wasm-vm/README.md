@@ -14,7 +14,7 @@ busybox/alpine-based (alpine, nginx:alpine, python:alpine, node:alpine, …).
 1. Build nano with the feature:
 
    ```
-   cargo build --features wasm-vm --bin nano-rs
+   cargo build --bin nano-rs
    ```
 
 2. Get the kernel wasm and build the loader bundle. `<pkg>` is an unpacked

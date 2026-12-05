@@ -3,19 +3,16 @@
 //! These boot a real ~12 MB unkernel (Linux-in-WASM) guest, which is too large
 //! to commit, so the test is *opt-in*: it runs only when both env vars point at a
 //! kernel wasm and a loader bundle on disk, and otherwise prints a skip line and
-//! passes. This keeps `cargo test --features wasm-vm` green on a machine
-//! without the image while still giving a one-command end-to-end check.
+//! passes. This keeps `cargo test` green on a machine without the image while
+//! still giving a one-command end-to-end check.
 //!
-//! Build the bundle with `scripts/build-tab-bundle.sh`, then run:
+//! Build the bundle with `scripts/build-wasm-vm-bundle.sh`, then run:
 //!
 //! ```text
 //! NANO_WASM_VM_KERNEL=/path/to/dist/unkernel.wasm \
 //! NANO_WASM_VM_BUNDLE=/path/to/unkernel.bundle.fetch.js \
-//!   cargo test --features wasm-vm --test tab_worker_live -- --nocapture
+//!   cargo test --test wasm_vm_live -- --nocapture
 //! ```
-//!
-//! The whole file compiles to nothing without the `wasm-vm` feature.
-#![cfg(feature = "wasm-vm")]
 
 use nano::worker::wasm_vm::{run_wasm_vm, ResidentGuest, WasmVmConfig};
 

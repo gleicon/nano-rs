@@ -268,7 +268,6 @@ impl WorkerPool {
             AppSource::Static { .. } => {
                 panic!("Static sources should not create WorkerPool - use StaticPool instead");
             }
-            #[cfg(feature = "wasm-vm")]
             AppSource::WasmVm { .. } => {
                 panic!("Tab sources should not create WorkerPool - use WasmVmPool instead");
             }
@@ -324,7 +323,6 @@ impl WorkerPool {
             panic!("Static sources should not create WorkerPool - use StaticPool instead");
         }
 
-        #[cfg(feature = "wasm-vm")]
         if source.is_wasm_vm() {
             panic!("Tab sources should not create WorkerPool - use WasmVmPool instead");
         }

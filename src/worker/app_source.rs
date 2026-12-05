@@ -7,7 +7,6 @@ use crate::sliver::UnpackedSliver;
 /// `Exec` boots a fresh guest per request, runs `command`, and returns its
 /// stdout — correct for batch/exec workloads. `Server` keeps one guest resident
 /// and turns each request into a `vm.fetch` against its in-VM HTTP server.
-#[cfg(feature = "wasm-vm")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum WasmVmMode {
@@ -22,7 +21,6 @@ pub enum WasmVmMode {
 /// `kernel_wasm`/`bundle_js` are `Arc`-shared because the image is cloned per
 /// worker and the kernel alone is ~12 MB — a deep copy per clone is not
 /// acceptable.
-#[cfg(feature = "wasm-vm")]
 #[derive(Clone)]
 pub struct WasmVmImage {
     /// Raw unkernel module.
@@ -53,7 +51,6 @@ pub struct WasmVmImage {
     pub eager_boot: bool,
 }
 
-#[cfg(feature = "wasm-vm")]
 impl std::fmt::Debug for WasmVmImage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Never render the multi-MB payloads — report their sizes instead.
@@ -79,7 +76,6 @@ pub enum AppSource {
 
     /// Boot a Linux-in-WASM guest. Served by `WasmVmPool`, never the JS
     /// `WorkerPool` — the same split `Static` uses for its own pool.
-    #[cfg(feature = "wasm-vm")]
     WasmVm { image: WasmVmImage },
 }
 
@@ -96,7 +92,6 @@ impl AppSource {
         Self::Static { root: root.into() }
     }
 
-    #[cfg(feature = "wasm-vm")]
     pub fn wasm_vm(image: WasmVmImage) -> Self {
         Self::WasmVm { image }
     }
@@ -109,12 +104,10 @@ impl AppSource {
         matches!(self, Self::Entrypoint { .. } | Self::Sliver { .. })
     }
 
-    #[cfg(feature = "wasm-vm")]
     pub fn is_wasm_vm(&self) -> bool {
         matches!(self, Self::WasmVm { .. })
     }
 
-    #[cfg(feature = "wasm-vm")]
     pub fn tab_image(&self) -> Option<&WasmVmImage> {
         match self {
             Self::WasmVm { image } => Some(image),
