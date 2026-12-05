@@ -65,23 +65,23 @@ impl WasmVmManifest {
     pub fn validate(&self, errors: &mut ValidationErrors) {
         for (label, value) in [("kernel", &self.kernel), ("bundle", &self.bundle)] {
             if value.is_empty() {
-                errors.add(format!("tab.{label} path cannot be empty"));
+                errors.add(format!("wasm_vm.{label} path cannot be empty"));
             } else if value.contains("..") {
                 errors.add(format!(
-                    "tab.{label} path '{value}' contains '..' which is not allowed for security"
+                    "wasm_vm.{label} path '{value}' contains '..' which is not allowed for security"
                 ));
             }
         }
         if self.command.is_empty() {
-            errors.add("tab.command cannot be empty");
+            errors.add("wasm_vm.command cannot be empty");
         }
         if self.mode == crate::worker::WasmVmMode::Server && self.port == 0 {
-            errors.add("tab.port must be non-zero in server mode");
+            errors.add("wasm_vm.port must be non-zero in server mode");
         }
         if let Some(distro) = &self.distro {
             if distro.contains("..") {
                 errors.add(format!(
-                    "tab.distro path '{distro}' contains '..' which is not allowed for security"
+                    "wasm_vm.distro path '{distro}' contains '..' which is not allowed for security"
                 ));
             }
         }
@@ -110,10 +110,10 @@ impl WasmVmManifest {
 
         for (label, value) in [("kernel", &self.kernel), ("bundle", &self.bundle)] {
             if value.is_empty() {
-                return Err(anyhow!("tab.{label} path is empty"));
+                return Err(anyhow!("wasm_vm.{label} path is empty"));
             }
             if value.contains("..") {
-                return Err(anyhow!("tab.{label} path '{value}' contains '..'"));
+                return Err(anyhow!("wasm_vm.{label} path '{value}' contains '..'"));
             }
         }
 
@@ -127,26 +127,26 @@ impl WasmVmManifest {
         let bundle_path = resolve(&self.bundle);
 
         let kernel_wasm = std::fs::read(&kernel_path)
-            .with_context(|| format!("reading tab kernel '{}'", kernel_path.display()))?;
+            .with_context(|| format!("reading wasm-vm kernel '{}'", kernel_path.display()))?;
         if kernel_wasm.is_empty() {
-            return Err(anyhow!("tab kernel '{}' is empty", kernel_path.display()));
+            return Err(anyhow!("wasm-vm kernel '{}' is empty", kernel_path.display()));
         }
         let bundle_js = std::fs::read_to_string(&bundle_path)
-            .with_context(|| format!("reading tab bundle '{}'", bundle_path.display()))?;
+            .with_context(|| format!("reading wasm-vm bundle '{}'", bundle_path.display()))?;
         if bundle_js.is_empty() {
-            return Err(anyhow!("tab bundle '{}' is empty", bundle_path.display()));
+            return Err(anyhow!("wasm-vm bundle '{}' is empty", bundle_path.display()));
         }
 
         let distro_erofs = match &self.distro {
             Some(p) if !p.is_empty() => {
                 if p.contains("..") {
-                    return Err(anyhow!("tab.distro path '{p}' contains '..'"));
+                    return Err(anyhow!("wasm_vm.distro path '{p}' contains '..'"));
                 }
                 let distro_path = resolve(p);
                 let bytes = std::fs::read(&distro_path)
-                    .with_context(|| format!("reading tab distro '{}'", distro_path.display()))?;
+                    .with_context(|| format!("reading wasm-vm distro '{}'", distro_path.display()))?;
                 if bytes.is_empty() {
-                    return Err(anyhow!("tab distro '{}' is empty", distro_path.display()));
+                    return Err(anyhow!("wasm-vm distro '{}' is empty", distro_path.display()));
                 }
                 Some(std::sync::Arc::new(bytes))
             }
@@ -183,9 +183,9 @@ mod tests {
             ..Default::default()
         }
         .validate(&mut errors);
-        assert!(errors.errors.iter().any(|e| e.contains("tab.kernel")));
-        assert!(errors.errors.iter().any(|e| e.contains("tab.bundle") && e.contains("..")));
-        assert!(errors.errors.iter().any(|e| e.contains("tab.command")));
+        assert!(errors.errors.iter().any(|e| e.contains("wasm_vm.kernel")));
+        assert!(errors.errors.iter().any(|e| e.contains("wasm_vm.bundle") && e.contains("..")));
+        assert!(errors.errors.iter().any(|e| e.contains("wasm_vm.command")));
     }
 
     #[test]
