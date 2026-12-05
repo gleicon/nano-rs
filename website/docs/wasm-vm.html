@@ -112,7 +112,7 @@ curl -H 'Host: nginx.local' http://127.0.0.1:8100/
                     </li>
                     <li>
                         <div class="text-white font-medium mb-2">5. Attach the console (optional, separate terminal)</div>
-                        <p class="text-slate-500 text-sm mb-2">Set <code class="text-slate-300">"console_enabled": true</code> (and <code class="text-slate-300">"console_allow_write": true</code> to type) in the manifest, with <code class="text-slate-300">workers: 1</code>.</p>
+                        <p class="text-slate-500 text-sm mb-2">Set <code class="text-slate-300">"console_enabled": true</code> (and <code class="text-slate-300">"console_allow_write": true</code> to type) in the manifest. With more than one worker, attach to a specific one with <code class="text-slate-300">--worker N</code>.</p>
                         <div class="bg-slate-900 border border-slate-800 rounded-lg px-4 py-3 overflow-x-auto"><pre class="text-sm text-slate-300">nano-rs worker console nginx.local              # read-only
 nano-rs worker console nginx.local --write --raw # interactive; detach Ctrl-]</pre></div>
                         <p class="text-slate-500 text-sm mt-2">In <code class="text-slate-300">--write</code> mode Ctrl-C reaches the guest; detach with Ctrl-]. Run the daemon and console in separate terminals.</p>

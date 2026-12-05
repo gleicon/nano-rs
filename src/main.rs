@@ -67,6 +67,11 @@ enum WorkerCommand {
         /// App hostname whose guest console to attach to.
         host: String,
 
+        /// Worker index to attach to (0-based). Defaults to 0; only relevant when
+        /// the app runs more than one worker, each with its own resident guest.
+        #[arg(long, default_value_t = 0)]
+        worker: usize,
+
         /// Control socket path (default: $NANO_CONTROL_SOCK or a private per-uid dir).
         #[arg(long, value_name = "PATH")]
         socket: Option<PathBuf>,
@@ -657,16 +662,17 @@ async fn run_server_with_config(config_path: PathBuf) -> Result<()> {
 #[cfg(all(feature = "wasm-vm", unix))]
 async fn handle_worker_command(cmd: WorkerCommand) -> Result<()> {
     match cmd {
-        WorkerCommand::Console { host, socket, raw, write } => {
+        WorkerCommand::Console { host, worker, socket, raw, write } => {
             let path = socket.unwrap_or_else(nano::worker::wasm_vm::default_control_socket);
             eprintln!(
-                "attaching {} console to '{}' via {} (ctrl-c to detach){}",
+                "attaching {} console to '{}' worker {} via {} (ctrl-c to detach){}",
                 if write { "read-write" } else { "read-only" },
                 host,
+                worker,
                 path.display(),
                 if raw { " [raw]" } else { "" }
             );
-            nano::worker::wasm_vm::attach_console(&path, &host, raw, write).await
+            nano::worker::wasm_vm::attach_console(&path, &host, worker, raw, write).await
         }
     }
 }

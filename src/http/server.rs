@@ -92,7 +92,7 @@ fn spawn_console_control(
             continue;
         }
         if let Some(pool) = wasm_vm_pools.get(&app.hostname) {
-            registry.insert(app.hostname.clone(), pool.console_hub());
+            registry.insert(app.hostname.clone(), pool.console_hubs());
         }
     }
     if registry.is_empty() {

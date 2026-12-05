@@ -127,8 +127,8 @@ container runtime.
 Notes:
 
 - Omit `distro` for the base busybox shell.
-- `console_enabled` requires `workers: 1` (the console fans in/out per pool, so
-  >1 worker would interleave guests ambiguously — validation rejects it).
+- `console_enabled` works with any `workers` count: each worker has its own
+  console hub, so an operator attaches to one worker at a time (see Console).
 - `console_allow_write` forwards operator keystrokes to the guest's root shell;
   leave it off for watch-only.
 - `eager_boot` boots at startup (logs the boot time) instead of on first request.
@@ -188,7 +188,8 @@ Operational notes:
 
 - Request and response bodies are buffered, not streamed (nano's HTTP model is
   buffered end to end). No trailers.
-- The console requires `limits.workers = 1`.
+- The console attaches to one worker at a time; with `workers > 1`, pick it with
+  `--worker N` (each worker runs its own resident guest).
 - The kernel wasm and distro image are held in memory; size `limits.memory_mb`
   accordingly (an nginx:alpine distro is ~60 MB).
 - Not a container runtime: no image layers at run time, no orchestration. The

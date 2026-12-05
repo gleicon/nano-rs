@@ -124,9 +124,10 @@ impl ConsoleHub {
     }
 }
 
-/// Console hubs keyed by app hostname. Built from the server-mode tab pools that
-/// have `console_enabled`, and handed to the control-socket task.
-pub type ConsoleRegistry = HashMap<String, Arc<ConsoleHub>>;
+/// Per-worker console hubs keyed by app hostname: `hubs[worker_id]`. Built from
+/// the server-mode tab pools that have `console_enabled`, and handed to the
+/// control-socket task. A single-worker pool has a one-element vec.
+pub type ConsoleRegistry = HashMap<String, Vec<Arc<ConsoleHub>>>;
 
 #[cfg(test)]
 mod hub_tests {
@@ -418,18 +419,35 @@ mod control {
         let (read_half, mut write_half) = stream.into_split();
         let mut reader = BufReader::new(read_half);
 
-        let host = match read_attach_host(&mut reader).await {
-            Some(h) => h,
+        let (host, worker) = match read_attach_target(&mut reader).await {
+            Some(t) => t,
             None => {
-                let _ = write_half.write_all(b"ERR expected 'ATTACH <host>'\n").await;
+                let _ = write_half
+                    .write_all(b"ERR expected 'ATTACH <host> [worker]'\n")
+                    .await;
                 return;
             }
         };
-        let hub = match registry.get(&host) {
-            Some(h) => h.clone(),
+        let hubs = match registry.get(&host) {
+            Some(h) => h,
             None => {
                 let _ = write_half
                     .write_all(format!("ERR no console for host '{host}'\n").as_bytes())
+                    .await;
+                return;
+            }
+        };
+        let hub = match hubs.get(worker) {
+            Some(h) => h.clone(),
+            None => {
+                let _ = write_half
+                    .write_all(
+                        format!(
+                            "ERR host '{host}' has no worker {worker} ({} worker(s))\n",
+                            hubs.len()
+                        )
+                        .as_bytes(),
+                    )
                     .await;
                 return;
             }
@@ -438,9 +456,9 @@ mod control {
         let (id, mut rx) = hub.register();
         let mode = if hub.allow_write() { "read-write" } else { "read-only" };
         let _ = write_half
-            .write_all(format!("OK attached to '{host}' ({mode})\n").as_bytes())
+            .write_all(format!("OK attached to '{host}' worker {worker} ({mode})\n").as_bytes())
             .await;
-        info!("console client {} attached to {} ({})", id, host, mode);
+        info!("console client {} attached to {} worker {} ({})", id, host, worker, mode);
 
         let mut input = [0u8; 1024];
         loop {
@@ -461,14 +479,15 @@ mod control {
         }
 
         hub.deregister(id);
-        info!("console client {} detached from {}", id, host);
+        info!("console client {} detached from {} worker {}", id, host, worker);
     }
 
-    /// Read the first line and return the host from `ATTACH <host>`, or `None` if it
-    /// is malformed or exceeds `ATTACH_LINE_BYTES_MAX`.
-    async fn read_attach_host(
+    /// Read the first line and parse `ATTACH <host> [worker]`, returning
+    /// `(host, worker_id)`. `worker_id` defaults to 0 when omitted (the common
+    /// single-worker case). `None` if malformed or it exceeds `ATTACH_LINE_BYTES_MAX`.
+    async fn read_attach_target(
         reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>,
-    ) -> Option<String> {
+    ) -> Option<(String, usize)> {
         let mut line = Vec::with_capacity(64);
         let mut byte = [0u8; 1];
         loop {
@@ -487,12 +506,18 @@ mod control {
             }
         }
         let text = String::from_utf8(line).ok()?;
-        let host = text.trim().strip_prefix("ATTACH ")?.trim();
-        if host.is_empty() {
-            None
-        } else {
-            Some(host.to_string())
+        let rest = text.trim().strip_prefix("ATTACH ")?.trim();
+        if rest.is_empty() {
+            return None;
         }
+        let mut parts = rest.split_whitespace();
+        let host = parts.next()?.to_string();
+        // Optional worker index; absent means the single-worker default.
+        let worker = match parts.next() {
+            Some(w) => w.parse::<usize>().ok()?,
+            None => 0,
+        };
+        Some((host, worker))
     }
 
     /// Client side (`nano-rs worker console <host>`): connect to the control socket,
@@ -511,6 +536,7 @@ mod control {
     pub async fn attach_console(
         socket_path: &Path,
         host: &str,
+        worker: usize,
         raw: bool,
         write: bool,
     ) -> anyhow::Result<()> {
@@ -526,7 +552,7 @@ mod control {
             .await
             .with_context(|| format!("connect console control socket {}", socket_path.display()))?;
         let (mut rd, mut wr) = stream.into_split();
-        wr.write_all(format!("ATTACH {host}\n").as_bytes())
+        wr.write_all(format!("ATTACH {host} {worker}\n").as_bytes())
             .await
             .context("send attach request")?;
 

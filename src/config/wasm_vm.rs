@@ -227,26 +227,22 @@ mod tests {
     }
 
     #[test]
-    fn console_requires_single_worker() {
-        // console_enabled with >1 worker is rejected (the console fans in/out per
-        // pool, so multiple guests would interleave ambiguously).
-        let many = r#"{"hostname":"tab.local","entrypoint":"",
-            "wasm_vm":{"kernel":"k.wasm","bundle":"b.js","command":"echo hi","mode":"server","console_enabled":true},
-            "limits":{"memory_mb":512,"timeout_secs":60,"workers":2}}"#;
-        let config: AppConfig = serde_json::from_str(many).expect("parse");
-        let err = validate_config(&config, None).unwrap_err();
-        assert!(
-            err.errors.iter().any(|e| e.contains("console_enabled requires limits.workers = 1")),
-            "expected console/workers error, got {:?}",
-            err.errors
-        );
-
-        // The same manifest with one worker validates.
-        let one = r#"{"hostname":"tab.local","entrypoint":"",
-            "wasm_vm":{"kernel":"k.wasm","bundle":"b.js","command":"echo hi","mode":"server","console_enabled":true},
-            "limits":{"memory_mb":512,"timeout_secs":60,"workers":1}}"#;
-        let config: AppConfig = serde_json::from_str(one).expect("parse");
-        assert!(validate_config(&config, None).is_ok());
+    fn console_allows_multiple_workers() {
+        // console_enabled with >1 worker is valid: each worker has its own console
+        // hub, so an operator attaches to a specific worker (ATTACH <host> <idx> /
+        // `worker console --worker N`) with no interleaving.
+        for workers in [1, 2, 4] {
+            let json = format!(
+                r#"{{"hostname":"tab.local","entrypoint":"",
+                "wasm_vm":{{"kernel":"k.wasm","bundle":"b.js","command":"echo hi","mode":"server","console_enabled":true}},
+                "limits":{{"memory_mb":512,"timeout_secs":60,"workers":{workers}}}}}"#
+            );
+            let config: AppConfig = serde_json::from_str(&json).expect("parse");
+            assert!(
+                validate_config(&config, None).is_ok(),
+                "console with {workers} worker(s) must validate"
+            );
+        }
     }
 
     #[test]

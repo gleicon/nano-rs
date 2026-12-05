@@ -71,7 +71,9 @@ pub struct WasmVmPool {
     senders: Vec<SyncSender<HandlerTask>>,
     next_worker: AtomicUsize,
     handles: Vec<JoinHandle<()>>,
-    console_hub: Arc<ConsoleHub>,
+    // One console hub per worker: with >1 worker each resident guest is distinct,
+    // so a shared hub would interleave their output ambiguously. Index == worker id.
+    console_hubs: Vec<Arc<ConsoleHub>>,
     stats: Arc<WasmVmStats>,
 }
 
@@ -113,7 +115,9 @@ impl WasmVmPool {
             crate::v8::initialize_platform().expect("V8 platform init for WasmVmPool");
         }
 
-        let console_hub = Arc::new(ConsoleHub::new(image.console_allow_write));
+        let console_hubs: Vec<Arc<ConsoleHub>> = (0..worker_count)
+            .map(|_| Arc::new(ConsoleHub::new(image.console_allow_write)))
+            .collect();
         let stats = Arc::new(WasmVmStats::default());
         let mut senders = Vec::with_capacity(worker_count as usize);
         let mut handles = Vec::with_capacity(worker_count as usize);
@@ -121,7 +125,7 @@ impl WasmVmPool {
             let (tx, rx) = sync_channel::<HandlerTask>(WASM_VM_QUEUE_DEPTH_PER_WORKER);
             let worker_image = image.clone();
             let worker_hostname = hostname.clone();
-            let worker_hub = console_hub.clone();
+            let worker_hub = console_hubs[id as usize].clone();
             let worker_stats = stats.clone();
             let handle = thread::spawn(move || match worker_image.mode {
                 WasmVmMode::Exec => exec_worker_loop(
@@ -160,15 +164,16 @@ impl WasmVmPool {
             senders,
             next_worker: AtomicUsize::new(0),
             handles,
-            console_hub,
+            console_hubs,
             stats,
         }
     }
 
-    /// Shared console hub for this pool's server-mode guests. The control socket
-    /// registers operator clients here; the workers broadcast console output to it.
-    pub fn console_hub(&self) -> Arc<ConsoleHub> {
-        self.console_hub.clone()
+    /// Per-worker console hubs for this pool's server-mode guests, indexed by
+    /// worker id. The control socket registers an operator client on the hub for
+    /// the worker it attached to; that worker broadcasts its guest's output there.
+    pub fn console_hubs(&self) -> Vec<Arc<ConsoleHub>> {
+        self.console_hubs.clone()
     }
 
     /// A snapshot of this pool's server-mode counters.

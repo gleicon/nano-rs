@@ -431,17 +431,6 @@ pub fn validate_config(
     #[cfg(feature = "wasm-vm")]
     if let Some(ref wasm_vm) = config.wasm_vm {
         wasm_vm.validate(&mut errors);
-        // The operator console fans one byte stream in and out per *pool*, not
-        // per guest. With more than one worker an attached operator would see N
-        // guests' output interleaved and type into a nondeterministic one, so a
-        // console-enabled wasm-vm is pinned to a single worker rather than
-        // shipping an ambiguous multi-guest console.
-        if wasm_vm.console_enabled && config.limits.workers > 1 {
-            errors.add(format!(
-                "wasm_vm.console_enabled requires limits.workers = 1 (got {})",
-                config.limits.workers
-            ));
-        }
     }
 
     // Validate limits against TigerStyle constants. Tab apps get higher memory

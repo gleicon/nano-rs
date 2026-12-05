@@ -67,8 +67,9 @@ adds this to an arm64 busybox/alpine OCI image and writes a `kwroot` erofs
 - **Buffered, not streamed.** Request and response bodies are buffered end to end,
   matching nano's HTTP model; there is no streaming or trailers. A whole-body
   `vm.fetch` over vsock is the correct shape.
-- **Single-worker console.** The console fans in/out per pool, so `console_enabled`
-  requires `limits.workers = 1`.
+- **Per-worker console.** Each worker owns a console hub; an operator attaches to
+  one worker at a time (`--worker N`), so `console_enabled` works with any
+  `workers` count.
 - **Feature-gated.** The default `nano` build contains none of this.
 - **Not a container runtime.** It boots a userland and serves HTTP; no image
   layers at run time, no orchestration.
