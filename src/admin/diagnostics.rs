@@ -26,6 +26,10 @@ pub struct IsolateInfo {
     pub busy: bool,
     /// App-specific environment variables (keys only, for privacy)
     pub env_keys: Vec<String>,
+    /// Worker kind: `"wasm-vm"` (Linux-in-WASM guest) or `"js"` (JavaScript worker).
+    pub kind: String,
+    /// Whether an operator console can attach to this app's guest (wasm-vm only).
+    pub console_enabled: bool,
 }
 
 impl IsolateInfo {
@@ -49,6 +53,10 @@ pub struct AppStats {
     pub avg_memory_mb: f64,
     /// Uptime of the oldest isolate
     pub uptime: String,
+    /// Worker kind: `"wasm-vm"` or `"js"`.
+    pub kind: String,
+    /// Whether an operator console can attach (wasm-vm only).
+    pub console_enabled: bool,
     /// Current configuration
     pub config: AppConfigSnapshot,
 }
@@ -99,8 +107,8 @@ impl SystemDiagnostics {
 
         // Header
         output.push_str(&format!(
-            "{:<20} {:<8} {:<10} {:<15} {:<12} {:<10} {}\n",
-            "HOSTNAME", "WORKER", "STATUS", "UPTIME", "REQUESTS", "MEMORY", "ENV_KEYS"
+            "{:<20} {:<8} {:<8} {:<10} {:<15} {:<12} {:<10} {}\n",
+            "HOSTNAME", "WORKER", "KIND", "STATUS", "UPTIME", "REQUESTS", "MEMORY", "ENV_KEYS"
         ));
         output.push_str(&"-".repeat(100));
         output.push('\n');
@@ -119,9 +127,10 @@ impl SystemDiagnostics {
             };
 
             output.push_str(&format!(
-                "{:<20} {:<8} {:<10} {:<15} {:<12} {:<10} {}\n",
+                "{:<20} {:<8} {:<8} {:<10} {:<15} {:<12} {:<10} {}\n",
                 truncate(&isolate.hostname, 20),
                 isolate.worker_id,
+                isolate.kind,
                 status,
                 isolate.uptime(),
                 isolate.request_count,
@@ -137,8 +146,8 @@ impl SystemDiagnostics {
         output.push_str(&"-".repeat(80));
         output.push('\n');
         output.push_str(&format!(
-            "{:<20} {:<8} {:<12} {:<15} {:<10}\n",
-            "HOSTNAME", "WORKERS", "REQUESTS", "UPTIME", "LIMITS"
+            "{:<20} {:<8} {:<8} {:<8} {:<12} {:<15} {:<10}\n",
+            "HOSTNAME", "WORKERS", "KIND", "CONSOLE", "REQUESTS", "UPTIME", "LIMITS"
         ));
         output.push_str(&"-".repeat(80));
         output.push('\n');
@@ -149,10 +158,13 @@ impl SystemDiagnostics {
                 app.config.memory_limit_mb, app.config.timeout_secs, app.config.workers
             );
 
+            let console = if app.console_enabled { "yes" } else { "-" };
             output.push_str(&format!(
-                "{:<20} {:<8} {:<12} {:<15} {:<10}\n",
+                "{:<20} {:<8} {:<8} {:<8} {:<12} {:<15} {:<10}\n",
                 truncate(&app.hostname, 20),
                 app.worker_count,
+                app.kind,
+                console,
                 app.total_requests,
                 app.uptime,
                 limits
@@ -225,8 +237,17 @@ impl DiagnosticsCollector {
                 memory_bytes: s.memory_bytes,
                 busy: s.busy,
                 env_keys: s.env_keys,
+                kind: "js".to_string(),
+                console_enabled: false,
             })
             .collect();
+        // Label each isolate with its app's kind + console flag from config.
+        for iso in isolates.iter_mut() {
+            if let Some(cfg) = registry.get(&iso.hostname) {
+                iso.kind = app_kind(&cfg).to_string();
+                iso.console_enabled = app_console_enabled(&cfg);
+            }
+        }
         // Stable ordering for a predictable ps-style listing.
         isolates.sort_by(|a, b| {
             a.hostname
@@ -266,6 +287,8 @@ impl DiagnosticsCollector {
                     total_requests,
                     avg_memory_mb,
                     uptime,
+                    kind: app_kind(&app_config).to_string(),
+                    console_enabled: app_console_enabled(&app_config),
                     config: AppConfigSnapshot {
                         memory_limit_mb: app_config.limits.memory_mb,
                         timeout_secs: app_config.limits.timeout_secs,
@@ -286,6 +309,24 @@ impl DiagnosticsCollector {
             total_requests,
         }
     }
+}
+
+/// Worker-kind label for a ps listing.
+fn app_kind(config: &crate::config::AppConfig) -> &'static str {
+    if config.is_wasm_vm() {
+        "wasm-vm"
+    } else {
+        "js"
+    }
+}
+
+/// Whether an operator console can attach (wasm-vm app with `console_enabled`).
+fn app_console_enabled(config: &crate::config::AppConfig) -> bool {
+    config
+        .wasm_vm
+        .as_ref()
+        .map(|w| w.console_enabled)
+        .unwrap_or(false)
 }
 
 /// Format duration as human-readable string
@@ -355,6 +396,8 @@ mod tests {
             memory_bytes: None,
             busy: false,
             env_keys: vec![],
+            kind: "js".to_string(),
+            console_enabled: false,
         };
         // ~65s elapsed → "1m Xs"; pins uptime() delegating to format_duration.
         assert!(
@@ -375,6 +418,8 @@ mod tests {
                 memory_bytes: Some(45 * 1024 * 1024),
                 busy: true,
                 env_keys: vec!["API_KEY".to_string()],
+                kind: "wasm-vm".to_string(),
+                console_enabled: true,
             }],
             app_stats: vec![AppStats {
                 hostname: "api.example.com".to_string(),
@@ -382,6 +427,8 @@ mod tests {
                 total_requests: 128,
                 avg_memory_mb: 45.0,
                 uptime: "5m 0s".to_string(),
+                kind: "wasm-vm".to_string(),
+                console_enabled: true,
                 config: AppConfigSnapshot {
                     memory_limit_mb: 256,
                     timeout_secs: 30,
@@ -403,6 +450,9 @@ mod tests {
         assert!(out.contains("Total isolates: 1"), "summary line");
         assert!(out.contains("45.0MB"), "real memory rendered");
         assert!(out.contains("1 vars"), "env-var count rendered");
+        assert!(out.contains("KIND"), "kind column header present");
+        assert!(out.contains("wasm-vm"), "worker kind rendered");
+        assert!(out.contains("CONSOLE"), "console column header present");
     }
 
     #[test]

@@ -35,7 +35,7 @@ use tokio::net::UnixListener;
 use crate::admin::auth::AdminAuth;
 use crate::admin::handlers::{
     activate_app, create_app, delete_app, disable_app, drain_app, enable_app, get_app, list_apps,
-    list_isolates, reload_app, scale_app, update_app,
+    list_isolates, ps_text, reload_app, scale_app, update_app,
 };
 use crate::admin::server::{AdminState, AdminStateAxum};
 
@@ -270,6 +270,7 @@ pub fn create_unix_socket_router_no_auth(state: AdminState) -> axum::Router {
         .route("/admin/ready", get(ready_handler_unix))
         // Protected routes on TCP become public on Unix socket
         .route("/admin/isolates", get(list_isolates_handler_unix))
+        .route("/admin/ps", get(ps_handler_unix))
         .route(
             "/admin/apps",
             get(list_apps_handler_unix).post(create_app_handler_unix),
@@ -319,6 +320,12 @@ async fn list_isolates_handler_unix(
     State(state): State<Arc<AdminStateAxum>>,
 ) -> impl axum::response::IntoResponse {
     list_isolates(axum::extract::State(state.inner.registry.clone())).await
+}
+
+async fn ps_handler_unix(
+    State(state): State<Arc<AdminStateAxum>>,
+) -> impl axum::response::IntoResponse {
+    ps_text(state.inner.registry.clone()).await
 }
 
 async fn list_apps_handler_unix(

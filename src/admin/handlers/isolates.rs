@@ -31,6 +31,10 @@ pub struct IsolateResponse {
     pub busy: bool,
     /// Environment variable keys (not values, for privacy)
     pub env_keys: Vec<String>,
+    /// Worker kind: `"wasm-vm"` or `"js"`.
+    pub kind: String,
+    /// Whether an operator console can attach (wasm-vm only).
+    pub console_enabled: bool,
 }
 
 /// App summary information
@@ -46,6 +50,10 @@ pub struct AppSummary {
     pub avg_memory_mb: f64,
     /// Uptime of the oldest isolate
     pub uptime: String,
+    /// Worker kind: `"wasm-vm"` or `"js"`.
+    pub kind: String,
+    /// Whether an operator console can attach (wasm-vm only).
+    pub console_enabled: bool,
     /// Memory limit in MB
     pub memory_limit_mb: u32,
     /// Timeout in seconds
@@ -147,7 +155,20 @@ fn convert_isolate(info: &IsolateInfo) -> IsolateResponse {
         memory_bytes: info.memory_bytes,
         busy: info.busy,
         env_keys: info.env_keys.clone(),
+        kind: info.kind.clone(),
+        console_enabled: info.console_enabled,
     }
+}
+
+/// Render the human `ps`-style text listing (the `format_ps` output), for
+/// `GET /admin/ps`. The JSON endpoint (`/admin/isolates`) carries the same data
+/// for programmatic use; this is the readable table, now including the KIND
+/// (wasm-vm/js) and CONSOLE columns an operator needs to pick an attach target.
+pub async fn ps_text(registry: Arc<RwLock<AppRegistry>>) -> String {
+    DiagnosticsCollector::new(registry)
+        .collect()
+        .await
+        .format_ps()
 }
 
 /// List all isolates handler
@@ -222,6 +243,8 @@ pub async fn list_isolates(
             total_requests: app.total_requests,
             avg_memory_mb: app.avg_memory_mb,
             uptime: app.uptime.clone(),
+            kind: app.kind.clone(),
+            console_enabled: app.console_enabled,
             memory_limit_mb: app.config.memory_limit_mb,
             timeout_secs: app.config.timeout_secs,
         })
@@ -286,6 +309,8 @@ pub async fn get_isolates_by_hostname(
             total_requests: app.total_requests,
             avg_memory_mb: app.avg_memory_mb,
             uptime: app.uptime.clone(),
+            kind: app.kind.clone(),
+            console_enabled: app.console_enabled,
             memory_limit_mb: app.config.memory_limit_mb,
             timeout_secs: app.config.timeout_secs,
         })
@@ -596,12 +621,16 @@ mod tests {
             memory_bytes: Some(16777216),
             busy: false,
             env_keys: vec!["API_KEY".to_string()],
+            kind: "wasm-vm".to_string(),
+            console_enabled: true,
         };
 
         let json = serde_json::to_string(&isolate).unwrap();
         assert!(json.contains("api.example.com"));
         assert!(json.contains("worker_id"));
         assert!(json.contains("request_count"));
+        assert!(json.contains("wasm-vm"));
+        assert!(json.contains("console_enabled"));
     }
 
     #[test]
@@ -612,6 +641,8 @@ mod tests {
             total_requests: 892,
             avg_memory_mb: 32.5,
             uptime: "5m 30s".to_string(),
+            kind: "js".to_string(),
+            console_enabled: false,
             memory_limit_mb: 128,
             timeout_secs: 30,
         };

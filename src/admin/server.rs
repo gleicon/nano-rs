@@ -47,7 +47,7 @@ use crate::admin::auth::{api_key_middleware, AdminAuth};
 use crate::admin::handlers::{
     activate_app, app_metrics_handler, create_app, delete_app, disable_app, drain_app, enable_app,
     get_app, health_handler, list_apps, list_isolates, metrics_summary, prometheus_metrics_handler,
-    ready_handler_with_state, reload_app, scale_app, tenant_metrics_json, update_app,
+    ps_text, ready_handler_with_state, reload_app, scale_app, tenant_metrics_json, update_app,
 };
 use crate::app::registry::AppRegistry;
 use crate::http::router::VirtualHostRouter;
@@ -317,6 +317,8 @@ pub fn create_admin_router(auth: Arc<AdminAuth>, state: AdminState) -> Router {
     let protected_routes = Router::new()
         // Isolates
         .route("/admin/isolates", get(list_isolates_handler))
+        // Human ps-style text listing (KIND + CONSOLE columns)
+        .route("/admin/ps", get(ps_handler))
         // Apps - list and create
         .route(
             "/admin/apps",
@@ -371,6 +373,10 @@ async fn list_isolates_handler(
     State(state): State<Arc<AdminStateAxum>>,
 ) -> impl axum::response::IntoResponse {
     list_isolates(axum::extract::State(state.inner.registry.clone())).await
+}
+
+async fn ps_handler(State(state): State<Arc<AdminStateAxum>>) -> impl axum::response::IntoResponse {
+    ps_text(state.inner.registry.clone()).await
 }
 
 async fn list_apps_handler(
