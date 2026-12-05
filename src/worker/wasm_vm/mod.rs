@@ -386,13 +386,13 @@ pub(super) fn inject_array_buffer(
 ) {
     let nested = std::pin::pin!(v8::HandleScope::new(&mut *cs));
     let nested = nested.init();
-    let buffer = v8::ArrayBuffer::new(&nested, bytes.len());
-    let store = buffer.get_backing_store();
-    for (i, &byte) in bytes.iter().enumerate() {
-        if let Some(cell) = store.get(i) {
-            cell.set(byte);
-        }
-    }
+    // Adopt one owned copy as the backing store (a single bulk memcpy) instead of
+    // filling a V8-allocated buffer cell by cell — a ~60 MB distro erofs is 60M
+    // cell writes the old way. Ownership stays per-isolate on purpose: the guest
+    // is untrusted and a JS ArrayBuffer is writable, so sharing one store across
+    // tenant isolates would let one guest corrupt another's kernel/distro bytes.
+    let store = v8::ArrayBuffer::new_backing_store_from_vec(bytes.to_vec()).make_shared();
+    let buffer = v8::ArrayBuffer::with_backing_store(&nested, &store);
     let global = context.global(&nested);
     if let Some(key) = v8::String::new(&nested, name) {
         global.set(&nested, key.into(), buffer.into());
