@@ -132,6 +132,14 @@ Notes:
 - `console_allow_write` forwards operator keystrokes to the guest's root shell;
   leave it off for watch-only.
 - `eager_boot` boots at startup (logs the boot time) instead of on first request.
+- `idle_tick_ms` (server mode) pumps the resident guest every N ms even with no
+  request or console. Unset or `0` keeps the guest frozen between requests (the
+  default, no idle cost). When set it must be at least 100 ms; each tick pumps a
+  bounded burst (≤10 ms), so idle CPU stays well under one core per guest.
+  Caveat: at this bound the tick advances *runnable* guest work; guest
+  timer/`sleep`-driven jobs need far more contiguous pump than the cap allows and
+  are not reliably advanced — treat the small-budget tick as "keep warm", not
+  "run cron". Raising the budget trades idle CPU for more guest progress.
 - `/` inside a distro is a read-only overlay — write to `/tmp`.
 
 Run with `nano-rs run --config app.json`; reach it at the `server.port`

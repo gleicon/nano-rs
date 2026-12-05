@@ -70,6 +70,12 @@ adds this to an arm64 busybox/alpine OCI image and writes a `kwroot` erofs
 - **Per-worker console.** Each worker owns a console hub; an operator attaches to
   one worker at a time (`--worker N`), so `console_enabled` works with any
   `workers` count.
+- **Frozen between requests, optional idle tick.** A resident guest advances only
+  while nano pumps it, and nano pumps only while serving a request (or while a
+  console is attached). An opt-in `idle_tick_ms` pumps a bounded burst each tick to
+  keep a guest's runnable work advancing while idle; at the bound it is a
+  "keep warm", not a cron scheduler (guest timer/`sleep` jobs need more contiguous
+  pump than the CPU cap allows).
 - **Part of default nano.** Built unconditionally; the console is Unix-only.
 - **Not a container runtime.** It boots a userland and serves HTTP; no image
   layers at run time, no orchestration.

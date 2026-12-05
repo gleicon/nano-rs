@@ -65,6 +65,18 @@ pub const WASM_VM_HEAP_LIMIT_BYTES_MIN: usize = 64 * 1024 * 1024;
 /// Default wall-clock budget for a single boot+command run.
 pub const BOOT_TIMEOUT_MS_DEFAULT: u64 = 60_000;
 
+/// Floor for an opt-in resident idle tick (`wasm_vm.idle_tick_ms`). Below this the
+/// wake rate would approach a busy loop, so a smaller value is rejected. With the
+/// per-tick pump capped at `WASM_VM_IDLE_TICK_PUMP_MS`, the worst-case idle duty
+/// cycle is `WASM_VM_IDLE_TICK_PUMP_MS / WASM_VM_IDLE_TICK_MS_MIN` per guest.
+pub const WASM_VM_IDLE_TICK_MS_MIN: u64 = 100;
+/// Hard upper bound on the event-loop pump burst per idle tick. Bounds the CPU an
+/// idle guest can take: an idle tick advances background work, it never spins.
+pub const WASM_VM_IDLE_TICK_PUMP_MS: u64 = 10;
+// The per-tick pump must stay below the minimum tick interval, or an idle guest
+// could pump back-to-back with no gap (a busy loop). Enforced at compile time.
+const _: () = assert!(WASM_VM_IDLE_TICK_PUMP_MS < WASM_VM_IDLE_TICK_MS_MIN);
+
 /// Message-loop pumps per event-loop turn. Drains queued foreground tasks before
 /// the next timer/microtask sweep.
 const EVENT_LOOP_PUMP_ITERATIONS: usize = 50;

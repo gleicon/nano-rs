@@ -49,6 +49,12 @@ pub struct WasmVmImage {
     /// Boot the resident guest eagerly at pool startup instead of lazily on the
     /// first request (`Server` mode only), trading idle cost for no cold start.
     pub eager_boot: bool,
+    /// When `Some(ms)`, pump the resident guest every `ms` even with no request or
+    /// console (`Server` mode). `None` keeps the guest frozen between requests.
+    /// Each tick pumps a burst bounded by `WASM_VM_IDLE_TICK_PUMP_MS`; at that
+    /// bound it advances runnable guest work but not reliably guest timer/`sleep`
+    /// jobs ("keep warm", not a cron scheduler).
+    pub idle_tick_ms: Option<u64>,
 }
 
 impl std::fmt::Debug for WasmVmImage {

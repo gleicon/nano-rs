@@ -51,6 +51,15 @@ pub struct WasmVmManifest {
     /// Boot the resident guest at startup instead of on first request (`server`).
     #[serde(default)]
     pub eager_boot: bool,
+    /// Pump the resident guest every N ms even with no request or console
+    /// (`server` mode). Unset/`0` keeps the guest frozen between requests (the
+    /// default, no idle cost). When set it must be at least
+    /// `WASM_VM_IDLE_TICK_MS_MIN`; each tick pumps a bounded burst, so idle CPU is
+    /// capped well below one core. At that bound it advances *runnable* guest work
+    /// but not reliably guest timer/`sleep`-driven jobs (they need more contiguous
+    /// pump than the cap allows) — a "keep warm", not a cron scheduler.
+    #[serde(default)]
+    pub idle_tick_ms: Option<u64>,
 }
 
 /// Default guest HTTP server port for a `server`-mode tab.
@@ -76,6 +85,14 @@ impl WasmVmManifest {
         }
         if self.mode == crate::worker::WasmVmMode::Server && self.port == 0 {
             errors.add("wasm_vm.port must be non-zero in server mode");
+        }
+        if let Some(ms) = self.idle_tick_ms {
+            if ms != 0 && ms < crate::worker::wasm_vm::WASM_VM_IDLE_TICK_MS_MIN {
+                errors.add(format!(
+                    "wasm_vm.idle_tick_ms {ms} is below the floor of {} ms (use 0 to disable)",
+                    crate::worker::wasm_vm::WASM_VM_IDLE_TICK_MS_MIN
+                ));
+            }
         }
         if let Some(distro) = &self.distro {
             if distro.contains("..") {
@@ -163,6 +180,8 @@ impl WasmVmManifest {
             console_enabled: self.console_enabled,
             console_allow_write: self.console_allow_write,
             eager_boot: self.eager_boot,
+            // Normalize the "disabled" spellings (unset / 0) to None.
+            idle_tick_ms: self.idle_tick_ms.filter(|&ms| ms != 0),
         })
     }
 }
@@ -240,6 +259,33 @@ mod tests {
             assert!(
                 validate_config(&config, None).is_ok(),
                 "console with {workers} worker(s) must validate"
+            );
+        }
+    }
+
+    #[test]
+    fn idle_tick_ms_floor_enforced() {
+        let tmpl = |tick: &str| {
+            format!(
+                r#"{{"hostname":"tab.local","entrypoint":"",
+                "wasm_vm":{{"kernel":"k.wasm","bundle":"b.js","command":"echo hi","mode":"server","idle_tick_ms":{tick}}},
+                "limits":{{"memory_mb":512,"timeout_secs":60,"workers":1}}}}"#
+            )
+        };
+        // Below the floor is rejected.
+        let config: AppConfig = serde_json::from_str(&tmpl("10")).expect("parse");
+        let err = validate_config(&config, None).unwrap_err();
+        assert!(
+            err.errors.iter().any(|e| e.contains("idle_tick_ms") && e.contains("floor")),
+            "expected idle_tick_ms floor error, got {:?}",
+            err.errors
+        );
+        // 0 (disabled) and a value at/above the floor are valid.
+        for ok in ["0", "100", "500"] {
+            let config: AppConfig = serde_json::from_str(&tmpl(ok)).expect("parse");
+            assert!(
+                validate_config(&config, None).is_ok(),
+                "idle_tick_ms={ok} must validate"
             );
         }
     }

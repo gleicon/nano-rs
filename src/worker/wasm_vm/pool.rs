@@ -18,7 +18,7 @@ use crate::worker::app_source::{WasmVmImage, WasmVmMode};
 use crate::worker::wasm_vm::resident::WASM_VM_CONSOLE_PUMP_MS;
 use crate::worker::wasm_vm::{
     run_wasm_vm, ConsoleHub, ResidentGuest, WasmVmConfig, WasmVmLifetime, WasmVmRequestOutcome,
-    WASM_VM_HEAP_LIMIT_BYTES_MIN,
+    WASM_VM_HEAP_LIMIT_BYTES_MIN, WASM_VM_IDLE_TICK_PUMP_MS,
 };
 use crate::worker::HandlerTask;
 use anyhow::{anyhow, Result};
@@ -233,8 +233,11 @@ fn exec_worker_loop(
 ///
 /// The worker always wakes on a timed receive — a short interval while a console
 /// is attached (to pump output / deliver input), otherwise `REAP_POLL_MS` so the
-/// idle/age bounds are enforced even with no request traffic. An idle guest is
-/// only *pumped* while a console is attached, so it still burns negligible CPU.
+/// idle/age bounds are enforced even with no request traffic. By default an idle
+/// guest is only *pumped* while a console is attached, so it burns negligible CPU;
+/// an opt-in `idle_tick_ms` additionally pumps a bounded burst each tick to keep an
+/// idle guest's runnable work advancing (a "keep warm" — guest timer/`sleep` jobs
+/// need more contiguous pump than the bound allows; see `idle_tick`).
 fn server_worker_loop(
     id: u32,
     hostname: String,
@@ -246,18 +249,20 @@ fn server_worker_loop(
 ) {
     info!("TabWorker {} (server) starting for {}", id, hostname);
     let lifetime = image.lifetime.clone();
+    let idle_tick_ms = image.idle_tick_ms;
     let mut guest: Option<ResidentGuest> = None;
     if image.eager_boot {
         guest = boot_resident(id, &image, heap_limit_bytes, &stats);
     }
     loop {
-        match next_task(&rx, hub.is_attached()) {
+        match next_task(&rx, hub.is_attached(), idle_tick_ms) {
             TaskPoll::Task(task) => {
                 serve_request(id, &image, heap_limit_bytes, &lifetime, &stats, &mut guest, task);
                 drive_console(&hub, guest.as_mut());
             }
             TaskPoll::Tick => {
                 reap_if_expired(id, &lifetime, &stats, &mut guest);
+                idle_tick(idle_tick_ms, &hub, guest.as_mut());
                 drive_console(&hub, guest.as_mut());
             }
             TaskPoll::Closed => break, // shutdown dropped the sender
@@ -327,13 +332,35 @@ enum TaskPoll {
 }
 
 /// Receive the next task on a timed poll. The interval is short while a console is
-/// attached (prompt console I/O), otherwise `REAP_POLL_MS` (lifetime enforcement).
-fn next_task(rx: &Receiver<HandlerTask>, console_attached: bool) -> TaskPoll {
-    let poll_ms = if console_attached { CONSOLE_POLL_MS } else { REAP_POLL_MS };
+/// attached (prompt console I/O), otherwise `REAP_POLL_MS` (lifetime enforcement);
+/// an enabled `idle_tick_ms` caps it further so the guest wakes each tick.
+fn next_task(
+    rx: &Receiver<HandlerTask>,
+    console_attached: bool,
+    idle_tick_ms: Option<u64>,
+) -> TaskPoll {
+    let mut poll_ms = if console_attached { CONSOLE_POLL_MS } else { REAP_POLL_MS };
+    if let Some(tick_ms) = idle_tick_ms {
+        poll_ms = poll_ms.min(tick_ms);
+    }
     match rx.recv_timeout(Duration::from_millis(poll_ms)) {
         Ok(task) => TaskPoll::Task(task),
         Err(RecvTimeoutError::Timeout) => TaskPoll::Tick,
         Err(RecvTimeoutError::Disconnected) => TaskPoll::Closed,
+    }
+}
+
+/// Opt-in idle tick: advance an idle resident guest's background work with a
+/// bounded event-loop pump. A no-op unless `idle_tick_ms` is set, and skipped when
+/// a console is attached (drive_console already pumps for it). The pump budget is
+/// capped at `WASM_VM_IDLE_TICK_PUMP_MS`, so idle CPU per guest stays well under
+/// one core; output produced while unattached is discarded.
+fn idle_tick(idle_tick_ms: Option<u64>, hub: &ConsoleHub, guest: Option<&mut ResidentGuest>) {
+    if idle_tick_ms.is_none() || hub.is_attached() {
+        return;
+    }
+    if let Some(g) = guest {
+        let _ = g.pump_and_drain_console(WASM_VM_IDLE_TICK_PUMP_MS);
     }
 }
 
