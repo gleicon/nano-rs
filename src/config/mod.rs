@@ -154,6 +154,15 @@ impl AppConfig {
     pub fn is_wasm_vm(&self) -> bool {
         self.wasm_vm.is_some()
     }
+
+    /// True when an operator console can attach (a wasm-vm app with
+    /// `console_enabled`). False for JS apps.
+    pub fn console_enabled(&self) -> bool {
+        self.wasm_vm
+            .as_ref()
+            .map(|w| w.console_enabled)
+            .unwrap_or(false)
+    }
 }
 
 impl Default for AppConfig {

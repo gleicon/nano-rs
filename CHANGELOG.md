@@ -3,6 +3,22 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.10.0] - 2026-12-05
+
+### Added
+
+- **`wasm_vm.idle_tick_ms` (server mode)** — opt-in pump that advances an idle resident guest every N ms with no request or console attached. Floor 100 ms; each tick pumps a burst bounded by 10 ms and runs under the CPU watchdog + heap guard, so idle CPU stays well under one core per guest and a poisoned guest is recycled. Unset or `0` keeps the guest frozen between requests (default, no idle cost). At the 10 ms bound the tick advances runnable work but not reliably guest timer/`sleep` jobs ("keep warm", not cron).
+- **`GET /admin/ps`** — ps-style text listing with KIND (wasm-vm/js) and CONSOLE columns, on both the TCP and Unix admin servers. The same fields are in `GET /admin/isolates` JSON (`kind`, `console_enabled`).
+
+### Changed
+
+- **The wasm-vm worker is part of the default build.** Removed the `wasm-vm` cargo feature, which gated no optional dependencies; the two examples no longer declare `required-features`.
+- **The operator console supports pools with `workers > 1`.** Each worker has its own console hub; attach to one with `worker console <host> --worker N` (`ATTACH <host> [worker]`, default 0). Removed the prior `console_enabled` requires `limits.workers = 1` restriction.
+
+### Performance
+
+- **wasm-vm image injection adopts the kernel/distro bytes as a V8 backing store** (one bulk copy) instead of writing the buffer cell by cell. Alpine boot dropped from 435 ms to 111 ms; a 60 MB nginx distro boots in ~92 ms.
+
 ## [2.8.3] - 2026-09-05
 
 ### Security

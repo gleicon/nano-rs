@@ -11,7 +11,7 @@ busybox/alpine-based (alpine, nginx:alpine, python:alpine, node:alpine, …).
 
 ## Steps
 
-1. Build nano with the feature:
+1. Build nano:
 
    ```
    cargo build --bin nano-rs
@@ -55,6 +55,7 @@ busybox/alpine-based (alpine, nginx:alpine, python:alpine, node:alpine, …).
    ```
    ./target/debug/nano-rs worker console nginx.local               # read-only
    ./target/debug/nano-rs worker console nginx.local --write --raw # interactive
+   ./target/debug/nano-rs worker console nginx.local --worker 1     # pick a worker
    ```
 
    In `--write` mode Ctrl-C reaches the guest; detach with Ctrl-]. Run the
@@ -64,6 +65,10 @@ busybox/alpine-based (alpine, nginx:alpine, python:alpine, node:alpine, …).
 
 - `command` starts the image's workload (nginx's entrypoint here); `port` is the
   port it listens on.
-- `console_enabled` requires `limits.workers = 1`.
+- `console_enabled` works with any `limits.workers` count: each worker has its
+  own console hub; `--worker N` selects one (default `0`). List workers and kind
+  with `GET /admin/ps`.
+- `idle_tick_ms` (server mode, ≥100) pumps the resident guest every N ms to keep
+  it warm; unset/`0` keeps it frozen between requests. See `docs/wasm-vm.md`.
 - Other arm64 busybox/alpine images work the same way: build the distro from the
   image, set `command` to its server start-up, and set `port` to its listen port.

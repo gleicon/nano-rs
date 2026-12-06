@@ -130,10 +130,10 @@
 
             <section class="mb-12">
                 <h2 class="text-2xl font-semibold text-white mb-4">Per-Tenant Metrics</h2>
-                <p class="text-slate-400 mb-4">Automatic metrics collection per hostname with Prometheus exposition format at the /_admin/metrics endpoint.</p>
-                
+                <p class="text-slate-400 mb-4">Automatic metrics collection per hostname with Prometheus exposition format at the /admin/metrics endpoint.</p>
+
                 <div class="bg-slate-900 border border-slate-800 rounded-lg overflow-hidden mb-4">
-                    <div class="bg-slate-800 px-4 py-2 text-xs text-slate-400 font-mono">GET /_admin/metrics</div>
+                    <div class="bg-slate-800 px-4 py-2 text-xs text-slate-400 font-mono">GET /admin/metrics</div>
                     <div class="p-4 overflow-x-auto">
                         <pre class="text-sm text-slate-300"># HELP nano_requests_total Total HTTP requests
 # TYPE nano_requests_total counter
@@ -249,9 +249,10 @@ const result = instance.exports.add(1, 2);</pre>
                             </tr>
                         </thead>
                         <tbody class="text-slate-400">
-                            <tr><td class="py-2 font-mono text-blue-400">GET /_admin/metrics</td><td>Prometheus metrics</td></tr>
-                            <tr><td class="py-2 font-mono text-blue-400">GET /_admin/health</td><td>Health check</td></tr>
-                            <tr><td class="py-2 font-mono text-blue-400">GET /_admin/isolates</td><td>Isolate status</td></tr>
+                            <tr><td class="py-2 font-mono text-blue-400">GET /admin/metrics</td><td>Prometheus metrics</td></tr>
+                            <tr><td class="py-2 font-mono text-blue-400">GET /admin/health</td><td>Health check</td></tr>
+                            <tr><td class="py-2 font-mono text-blue-400">GET /admin/isolates</td><td>Isolate status (JSON): per-isolate kind (wasm-vm/js), console_enabled</td></tr>
+                            <tr><td class="py-2 font-mono text-blue-400">GET /admin/ps</td><td>ps-style text listing with KIND + CONSOLE columns</td></tr>
                         </tbody>
                     </table>
                 </div>

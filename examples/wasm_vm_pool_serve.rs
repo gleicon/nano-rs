@@ -32,6 +32,7 @@ fn main() {
         console_enabled: false,
         console_allow_write: false,
         eager_boot: false,
+        idle_tick_ms: None,
     };
     let pool = WasmVmPool::new(
         "tab.local".to_string(),

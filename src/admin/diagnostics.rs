@@ -9,6 +9,33 @@ use tokio::sync::RwLock;
 
 use crate::app::registry::AppRegistry;
 
+/// Worker kind for a ps-style listing. Serializes to `"wasm-vm"` / `"js"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WorkerKind {
+    WasmVm,
+    Js,
+}
+
+impl WorkerKind {
+    fn of(config: &crate::config::AppConfig) -> Self {
+        if config.is_wasm_vm() {
+            Self::WasmVm
+        } else {
+            Self::Js
+        }
+    }
+}
+
+impl std::fmt::Display for WorkerKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.pad(match self {
+            Self::WasmVm => "wasm-vm",
+            Self::Js => "js",
+        })
+    }
+}
+
 /// Runtime information about an active isolate
 #[derive(Debug, Clone)]
 pub struct IsolateInfo {
@@ -26,8 +53,8 @@ pub struct IsolateInfo {
     pub busy: bool,
     /// App-specific environment variables (keys only, for privacy)
     pub env_keys: Vec<String>,
-    /// Worker kind: `"wasm-vm"` (Linux-in-WASM guest) or `"js"` (JavaScript worker).
-    pub kind: String,
+    /// Worker kind: wasm-vm (Linux-in-WASM guest) or js (JavaScript worker).
+    pub kind: WorkerKind,
     /// Whether an operator console can attach to this app's guest (wasm-vm only).
     pub console_enabled: bool,
 }
@@ -53,8 +80,8 @@ pub struct AppStats {
     pub avg_memory_mb: f64,
     /// Uptime of the oldest isolate
     pub uptime: String,
-    /// Worker kind: `"wasm-vm"` or `"js"`.
-    pub kind: String,
+    /// Worker kind: wasm-vm or js.
+    pub kind: WorkerKind,
     /// Whether an operator console can attach (wasm-vm only).
     pub console_enabled: bool,
     /// Current configuration
@@ -226,28 +253,28 @@ impl DiagnosticsCollector {
     pub async fn collect(&self) -> SystemDiagnostics {
         let registry = self.registry.read().await;
 
-        // Real, live per-isolate stats published by the worker threads.
+        // Real, live per-isolate stats published by the worker threads, each
+        // labeled with its app's kind + console flag from the registry.
         let mut isolates: Vec<IsolateInfo> = crate::worker::telemetry::snapshot()
             .into_iter()
-            .map(|s| IsolateInfo {
-                hostname: s.hostname,
-                worker_id: s.worker_id,
-                created_at: s.created_at,
-                request_count: s.request_count,
-                memory_bytes: s.memory_bytes,
-                busy: s.busy,
-                env_keys: s.env_keys,
-                kind: "js".to_string(),
-                console_enabled: false,
+            .map(|s| {
+                let (kind, console_enabled) = registry
+                    .get(&s.hostname)
+                    .map(|c| (WorkerKind::of(&c), c.console_enabled()))
+                    .unwrap_or((WorkerKind::Js, false));
+                IsolateInfo {
+                    hostname: s.hostname,
+                    worker_id: s.worker_id,
+                    created_at: s.created_at,
+                    request_count: s.request_count,
+                    memory_bytes: s.memory_bytes,
+                    busy: s.busy,
+                    env_keys: s.env_keys,
+                    kind,
+                    console_enabled,
+                }
             })
             .collect();
-        // Label each isolate with its app's kind + console flag from config.
-        for iso in isolates.iter_mut() {
-            if let Some(cfg) = registry.get(&iso.hostname) {
-                iso.kind = app_kind(&cfg).to_string();
-                iso.console_enabled = app_console_enabled(&cfg);
-            }
-        }
         // Stable ordering for a predictable ps-style listing.
         isolates.sort_by(|a, b| {
             a.hostname
@@ -287,8 +314,8 @@ impl DiagnosticsCollector {
                     total_requests,
                     avg_memory_mb,
                     uptime,
-                    kind: app_kind(&app_config).to_string(),
-                    console_enabled: app_console_enabled(&app_config),
+                    kind: WorkerKind::of(&app_config),
+                    console_enabled: app_config.console_enabled(),
                     config: AppConfigSnapshot {
                         memory_limit_mb: app_config.limits.memory_mb,
                         timeout_secs: app_config.limits.timeout_secs,
@@ -309,24 +336,6 @@ impl DiagnosticsCollector {
             total_requests,
         }
     }
-}
-
-/// Worker-kind label for a ps listing.
-fn app_kind(config: &crate::config::AppConfig) -> &'static str {
-    if config.is_wasm_vm() {
-        "wasm-vm"
-    } else {
-        "js"
-    }
-}
-
-/// Whether an operator console can attach (wasm-vm app with `console_enabled`).
-fn app_console_enabled(config: &crate::config::AppConfig) -> bool {
-    config
-        .wasm_vm
-        .as_ref()
-        .map(|w| w.console_enabled)
-        .unwrap_or(false)
 }
 
 /// Format duration as human-readable string
@@ -396,7 +405,7 @@ mod tests {
             memory_bytes: None,
             busy: false,
             env_keys: vec![],
-            kind: "js".to_string(),
+            kind: WorkerKind::Js,
             console_enabled: false,
         };
         // ~65s elapsed → "1m Xs"; pins uptime() delegating to format_duration.
@@ -418,7 +427,7 @@ mod tests {
                 memory_bytes: Some(45 * 1024 * 1024),
                 busy: true,
                 env_keys: vec!["API_KEY".to_string()],
-                kind: "wasm-vm".to_string(),
+                kind: WorkerKind::WasmVm,
                 console_enabled: true,
             }],
             app_stats: vec![AppStats {
@@ -427,7 +436,7 @@ mod tests {
                 total_requests: 128,
                 avg_memory_mb: 45.0,
                 uptime: "5m 0s".to_string(),
-                kind: "wasm-vm".to_string(),
+                kind: WorkerKind::WasmVm,
                 console_enabled: true,
                 config: AppConfigSnapshot {
                     memory_limit_mb: 256,

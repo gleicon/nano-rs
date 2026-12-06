@@ -116,7 +116,8 @@ container runtime.
       "max_requests": 10000,
       "console_enabled": true,
       "console_allow_write": true,
-      "eager_boot": true
+      "eager_boot": true,
+      "idle_tick_ms": 250
     },
     "limits": { "memory_mb": 512, "workers": 1, "timeout_secs": 60 }
   }],
@@ -151,8 +152,12 @@ boot time: `resident wasm-vm image ready in <N> ms (distro)`.
 ```
 nano-rs worker console app.local                 # read-only, watch output
 nano-rs worker console app.local --write --raw   # interactive shell
+nano-rs worker console app.local --worker 2       # attach to worker 2 (default 0)
 ```
 
+- `--worker N` picks the worker to attach to (default `0`); each worker runs its
+  own resident guest. List workers and their kind with `GET /admin/ps` (or
+  `/admin/isolates` for JSON).
 - `--write` forwards your stdin to the guest (needs `console_allow_write`).
 - On a TTY, `--write` switches to raw mode: no local echo, immediate keys,
   **Ctrl-C goes to the guest**, and you **detach with Ctrl-]**.
