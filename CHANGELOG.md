@@ -19,6 +19,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **wasm-vm image injection adopts the kernel/distro bytes as a V8 backing store** (one bulk copy) instead of writing the buffer cell by cell. Alpine boot dropped from 435 ms to 111 ms; a 60 MB nginx distro boots in ~92 ms.
 
+## [2.9.3] - 2026-12-04
+
+### Fixed
+
+- Clippy clean (0 warnings) on both build profiles; full test suite green.
+
+## [2.9.2] - 2026-12-04
+
+### Changed
+
+- Replaced the wasm-vm spike/feasibility and next-steps notes with a single `docs/wasm-vm-architecture.md`; removed the duplicated material.
+- Added a "How it works" section (the `createKernel` SDK orchestration) to the docs and site.
+- Aligned log strings and docs to the `wasm-vm` naming; dropped stale `pid1`/Debian references.
+- The `examples/wasm-vm/` directory now uses the verified nginx scenario (replacing the stale alpine/`nc` example).
+
+### Added
+
+- CI deploys `website/` to GitHub Pages (`gleicon.github.io/nano-rs`); a `VERSION` file tracks the latest tag.
+
+## [2.9.1] - 2026-12-04
+
+### Fixed
+
+- **Distro images never mounted** — the erofs was built with a block size larger than the guest page size, so the mount was rejected. Rebuilt at `-b 4096`; distros now boot and serve.
+- **Distros booted to no userland** — missing busybox init and the kw `/etc/inittab`. Injected both (pid1 for arbitrary arm64 OCI images), so a distro reaches a running shell and server.
+- Corrected the site GitHub URL to `gleicon/nano-rs`.
+
+### Changed
+
+- Request dispatch probes all workers instead of a single worker.
+- The console control task stops on shutdown.
+
+## [2.9.0] - 2026-12-03
+
+### Added
+
+- **wasm-vm worker** — a worker mode that boots an unkernel (Linux-in-WASM) guest in a heap-capped V8 isolate and serves it over HTTP (`exec` or resident `server`/`vm.fetch`), with an optional distro erofs rootfs and an operator console. Gated behind the `wasm-vm` cargo feature (removed in 2.10.0).
+
+### Fixed
+
+- **Untrusted-guest hardening** — bounded the heap-guard limit raise so a guest cannot defeat the cap; the near-limit callback must return a limit above current (never abort); latched the poison flag with bounded overshoot; fixed heap-guard drop order so it does not outlive the isolate. Closed response-desync and DoS paths on the guest boundary.
+
+### Changed
+
+- Extracted handler compilation out of `worker/pool.rs`; split `fs_polyfill` into per-Node-module files.
+- Dropped 9 unused direct dependencies; removed dead code and an abandoned benchmark.
+
 ## [2.8.3] - 2026-09-05
 
 ### Security
