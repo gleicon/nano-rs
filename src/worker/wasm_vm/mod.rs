@@ -233,6 +233,7 @@ fn run_boot<T>(
         crate::v8::initialize_platform().context("V8 platform init for tab worker")?;
     }
     host::reset_timers();
+    net_runtime::reset();
 
     // Declared before the isolate so it is dropped AFTER it (reverse local drop
     // order): the isolate's near-heap-limit callback holds a pointer into this
@@ -290,6 +291,7 @@ fn run_boot<T>(
 
     let result = collect(completed, &mut cs);
     host::reset_timers();
+    net_runtime::reset();
     Ok(result)
 }
 

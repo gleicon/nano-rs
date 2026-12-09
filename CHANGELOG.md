@@ -3,6 +3,12 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.15.1] - 2026-12-09
+
+### Security
+
+- **Harden guest egress (follow-ups on 2.15.0).** (1) **DNS is gated** — `lookup` now returns nothing unless the policy allows port 53 (`dns` preset / `allow_all`), so a guest with no DNS rule can't use the host resolver as a scan/exfil channel. (2) **Backpressure + caps** — the per-worker event queue is bounded (a socket task blocks when it's full, stopping the read → TCP backpressure → no unbounded host buffering), concurrent connections are capped per guest (128), and connections are reset at each guest boot so they can't leak across the per-request exec guests on a reused worker thread. (3) **Wider SSRF floor** — also refuses `0.0.0.0/8`, `192.0.0.0/24`, `198.18.0.0/15`, `240.0.0.0/4` in addition to loopback/private/CGNAT/link-local/metadata.
+
 ## [2.15.0] - 2026-12-09
 
 ### Added

@@ -108,6 +108,17 @@ impl NetPolicy {
     pub fn is_deny_all(&self) -> bool {
         !self.allow_all && self.rules.is_empty()
     }
+
+    /// Whether the guest may resolve names: `allow_all`, or a rule that permits
+    /// port 53 (the `dns` preset). Without this, DNS lookups are refused so a guest
+    /// with no DNS rule cannot use the host resolver as an exfil/scan channel.
+    pub fn allows_dns(&self) -> bool {
+        self.allow_all
+            || self
+                .rules
+                .iter()
+                .any(|r| r.ports.is_empty() || r.ports.contains(&53))
+    }
 }
 
 /// Addresses blocked by the hard floor: an untrusted guest must never reach the
@@ -117,10 +128,13 @@ fn is_floor_blocked(ip: Ipv4Addr) -> bool {
     ip.is_loopback()            // 127.0.0.0/8
         || ip.is_private()      // 10/8, 172.16/12, 192.168/16
         || ip.is_link_local()   // 169.254.0.0/16 (includes 169.254.169.254 metadata)
-        || ip.is_unspecified()  // 0.0.0.0
         || ip.is_broadcast()    // 255.255.255.255
         || ip.is_multicast()    // 224.0.0.0/4
+        || in_cidr(ip, 0, 0, 0, 0, 8)     // 0.0.0.0/8 "this network" (incl 0.0.0.0)
         || in_cidr(ip, 100, 64, 0, 0, 10) // 100.64.0.0/10 CGNAT
+        || in_cidr(ip, 192, 0, 0, 0, 24)  // 192.0.0.0/24 IETF protocol assignments
+        || in_cidr(ip, 198, 18, 0, 0, 15) // 198.18.0.0/15 benchmarking
+        || in_cidr(ip, 240, 0, 0, 0, 4)   // 240.0.0.0/4 reserved/future
 }
 
 fn in_cidr(ip: Ipv4Addr, a: u8, b: u8, c: u8, d: u8, len: u8) -> bool {
@@ -222,6 +236,30 @@ mod tests {
         assert!(Ipv4Cidr::parse("1.2.3.4/33").is_err());
         assert!(Ipv4Cidr::parse("1.2.3.4").is_ok());
         assert!(Ipv4Cidr::parse("0.0.0.0/0").is_ok());
+    }
+
+    #[test]
+    fn floor_blocks_extra_special_ranges() {
+        let p = NetPolicy { allow_all: true, ..Default::default() };
+        for blocked in ["0.1.2.3", "192.0.0.1", "198.18.5.5", "240.0.0.1", "255.255.255.255"] {
+            assert!(!p.allows(NetProto::Tcp, ip(blocked), 443), "{blocked} must be floor-blocked");
+        }
+    }
+
+    #[test]
+    fn dns_gating() {
+        assert!(!NetPolicy::default().allows_dns());
+        assert!(NetPolicy { allow_all: true, ..Default::default() }.allows_dns());
+        let dns = NetPolicy {
+            rules: preset_rules("dns").unwrap(),
+            ..Default::default()
+        };
+        assert!(dns.allows_dns());
+        let web = NetPolicy {
+            rules: preset_rules("web").unwrap(), // 80/443 only, no 53
+            ..Default::default()
+        };
+        assert!(!web.allows_dns());
     }
 
     #[test]

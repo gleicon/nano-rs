@@ -181,6 +181,7 @@ impl ResidentGuest {
             crate::v8::initialize_platform().context("V8 platform init for resident wasm-vm")?;
         }
         super::host::reset_timers();
+        super::net_runtime::reset();
 
         // Declared before the isolate so it outlives it (the isolate's
         // near-heap-limit callback holds a pointer into this box); also keeps the

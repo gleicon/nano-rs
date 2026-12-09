@@ -20,7 +20,9 @@ use std::sync::OnceLock;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio::sync::mpsc::{
+    channel, unbounded_channel, Receiver, Sender, UnboundedReceiver, UnboundedSender,
+};
 
 use super::net_policy::{NetPolicy, NetProto};
 
@@ -29,6 +31,12 @@ const NET_READ_CHUNK_BYTES: usize = 64 * 1024;
 /// Events delivered into the isolate per pump turn, so one busy connection cannot
 /// starve the rest of the loop.
 const NET_EVENTS_PER_DRAIN_MAX: usize = 256;
+/// Bound on the per-worker event queue: a socket task blocks sending once it is
+/// full, which stops reading the socket and applies TCP backpressure — so a fast
+/// server cannot pile unbounded bytes into host memory ahead of the isolate.
+const NET_EVENT_QUEUE_CAP: usize = 1024;
+/// Max concurrent connections one guest may hold open (DoS cap).
+const NET_CONNS_MAX: usize = 128;
 /// Cap on resolved addresses returned to the guest for one name.
 const NET_LOOKUP_ADDRS_MAX: usize = 8;
 /// tokio worker threads for all guests' sockets.
@@ -72,8 +80,8 @@ struct WorkerNet {
     policy: NetPolicy,
     next_id: u64,
     conns: HashMap<u64, Conn>,
-    ev_tx: UnboundedSender<NetEvent>,
-    ev_rx: UnboundedReceiver<NetEvent>,
+    ev_tx: Sender<NetEvent>,
+    ev_rx: Receiver<NetEvent>,
 }
 
 thread_local! {
@@ -83,7 +91,7 @@ thread_local! {
 /// Arm guest networking for this worker thread with its policy. Call once at boot,
 /// only when the policy actually allows something (else leave networking off).
 pub fn init_worker(policy: NetPolicy) {
-    let (ev_tx, ev_rx) = unbounded_channel();
+    let (ev_tx, ev_rx) = channel(NET_EVENT_QUEUE_CAP);
     NET.with(|n| {
         *n.borrow_mut() = Some(WorkerNet {
             policy,
@@ -100,6 +108,19 @@ pub fn is_armed() -> bool {
     NET.with(|n| n.borrow().is_some())
 }
 
+/// Drop every live connection and any queued events, keeping the policy. Call at
+/// the start of each guest boot so connections from a previous guest on this
+/// reused worker thread never leak into the next (notably the per-request exec
+/// guests). Dropping the write senders ends the socket tasks.
+pub fn reset() {
+    NET.with(|n| {
+        if let Some(w) = n.borrow_mut().as_mut() {
+            w.conns.clear();
+            while w.ev_rx.try_recv().is_ok() {}
+        }
+    });
+}
+
 /// Start a TCP connection to an already-resolved IPv4 `host`. Returns the
 /// connection id, or `-1` if networking is off, the host is not an IPv4 literal,
 /// or the policy refuses it.
@@ -111,6 +132,9 @@ pub fn connect(host: &str, port: u16) -> i64 {
         let mut borrow = n.borrow_mut();
         let Some(w) = borrow.as_mut() else { return -1 };
         if !w.policy.allows(NetProto::Tcp, ip, port) {
+            return -1;
+        }
+        if w.conns.len() >= NET_CONNS_MAX {
             return -1;
         }
         let id = w.next_id;
@@ -164,6 +188,12 @@ fn send_cmd(id: u64, cmd: WriteCmd) {
 /// guest's lookup is a discrete step, so a brief stall is acceptable in this slice.
 /// Returns an empty vec for a name that does not resolve.
 pub fn lookup(name: &str) -> Vec<String> {
+    // Gate on the policy: a guest with no DNS rule cannot use the host resolver as
+    // a scan/exfil channel.
+    let allowed = NET.with(|n| n.borrow().as_ref().is_some_and(|w| w.policy.allows_dns()));
+    if !allowed {
+        return Vec::new();
+    }
     // ToSocketAddrs needs a port; 0 is fine, we only read the IPs.
     let Ok(addrs) = (name, 0u16).to_socket_addrs() else {
         return Vec::new();
@@ -182,16 +212,16 @@ async fn conn_task(
     ip: Ipv4Addr,
     port: u16,
     mut write_rx: UnboundedReceiver<WriteCmd>,
-    ev: UnboundedSender<NetEvent>,
+    ev: Sender<NetEvent>,
 ) {
     let stream = match TcpStream::connect((ip, port)).await {
         Ok(s) => s,
         Err(_) => {
-            let _ = ev.send(NetEvent::Close(id, true));
+            let _ = ev.send(NetEvent::Close(id, true)).await;
             return;
         }
     };
-    let _ = ev.send(NetEvent::Connect(id));
+    let _ = ev.send(NetEvent::Connect(id)).await;
     let (mut rd, mut wr) = stream.into_split();
 
     let ev_read = ev.clone();
@@ -200,16 +230,18 @@ async fn conn_task(
         loop {
             match rd.read(&mut buf).await {
                 Ok(0) => {
-                    let _ = ev_read.send(NetEvent::End(id));
+                    let _ = ev_read.send(NetEvent::End(id)).await;
                     return;
                 }
                 Ok(n) => {
-                    if ev_read.send(NetEvent::Data(id, buf[..n].to_vec())).is_err() {
+                    // `.await` blocks once the queue is full -> socket stops being
+                    // read -> TCP backpressure; caps host-side buffering.
+                    if ev_read.send(NetEvent::Data(id, buf[..n].to_vec())).await.is_err() {
                         return;
                     }
                 }
                 Err(_) => {
-                    let _ = ev_read.send(NetEvent::Close(id, true));
+                    let _ = ev_read.send(NetEvent::Close(id, true)).await;
                     return;
                 }
             }
@@ -231,7 +263,7 @@ async fn conn_task(
         }
     }
     reader.abort();
-    let _ = ev.send(NetEvent::Close(id, false));
+    let _ = ev.send(NetEvent::Close(id, false)).await;
 }
 
 /// Deliver queued socket events into the isolate by calling the shim's
