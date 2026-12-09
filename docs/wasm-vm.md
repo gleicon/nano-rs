@@ -97,11 +97,15 @@ It pulls the `linux/arm64` image, exports its root file system, points
 `/sbin/init` at busybox and installs the kw `/etc/inittab` (which starts the
 guest agent `kwbox tty serve` and networking — these live in unkernel's base
 layer and show through the overlay), adds the `/usr/lib/kw-distro` marker, and
-runs `mkfs.erofs -b 4096 -L kwroot` (block size must be <= the guest page size).
-The image must be **arm64** and have a working `/bin/sh`. The image's own init
-(s6/systemd/sysvinit) is not used — the kw init is injected — so both musl
-(alpine, nginx:alpine, …) and glibc (debian, gitea, …) userspaces boot. A
-`FROM scratch` / single-static-binary image (no shell) is unsupported. The
+runs `mkfs.erofs -zlz4hc -b 4096 -L kwroot` (lz4 shrinks the in-memory image;
+block size must be <= the guest page size). The image must be **arm64** and have
+a working `/bin/sh`. The image's own init (s6/systemd/sysvinit) is not used — the
+kw init is injected — and a static busybox is injected when the image lacks one,
+so both musl (alpine, nginx:alpine, …) and glibc (debian, php, gitea, …)
+userspaces boot. A locally-built image works too (the registry pull is tolerated
+if it fails). A `FROM scratch` / single-static-binary image (no shell) is
+unsupported. The overlay root is read-only, so apps write to `/tmp` (or a tmpfs
+the manifest `command` mounts over a path — e.g. WordPress's sqlite dir). The
 manifest `command` starts the workload. This boots a userland; it is not a full
 container runtime.
 

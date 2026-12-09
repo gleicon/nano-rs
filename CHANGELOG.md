@@ -3,6 +3,16 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.13.0] - 2026-12-08
+
+### Added
+
+- **WordPress-on-SQLite container example** (`examples/wasm-vm/wordpress/`). A single arm64 image (php-cli + WordPress core + the official `sqlite-database-integration` drop-in) runs as one wasm-vm guest — one process, a SQLite file, no MySQL and no second container. Verified serving `/wp-admin/install.php` (HTTP 200) on unkernel v0.3.0-261208. The README documents the three non-obvious requirements: SQLite DB under `/tmp` (read-only overlay), the `mysqli` extension present (wpdb references `mysqli_*` even on SQLite), and the standard `DB_*` constants defined.
+
+### Changed
+
+- **`build-distro-erofs.sh` builds glibc images, not just busybox/alpine.** It now injects a static busybox (from `busybox:musl`) when the image has none — so Debian/glibc images (official `php`, `httpd`, `python`, …) boot instead of being rejected. It also `-zlz4hc`-compresses the erofs (a ~676 MB php+WordPress tree → ~326 MB, which matters because the whole image is injected into guest memory), uses `docker image inspect`, and tolerates a failed registry pull so a locally-built image is used as-is.
+
 ## [2.12.1] - 2026-12-08
 
 ### Security

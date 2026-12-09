@@ -1,0 +1,21 @@
+{
+  "apps": [
+    {
+      "hostname": "wp.local",
+      "entrypoint": "",
+      "wasm_vm": {
+        "kernel": "REPLACE/unkernel-up.wasm",
+        "bundle": "REPLACE/unkernel.bundle.fetch.js",
+        "distro": "REPLACE/wpsqlite.erofs",
+        "command": "mkdir -p /tmp/wpdb; mount -t tmpfs tmpfs /var/www/html/wp-content/database 2>/dev/null; mkdir -p /var/www/html/wp-content/database; cd /var/www/html; php -S 0.0.0.0:80 -t /var/www/html >/tmp/php.out 2>&1 &",
+        "mode": "server",
+        "port": 80,
+        "idle_timeout_secs": 600,
+        "max_lifetime_secs": 3600,
+        "eager_boot": true
+      },
+      "limits": { "memory_mb": 2048, "workers": 1, "timeout_secs": 300 }
+    }
+  ],
+  "server": { "port": 8102, "host": "127.0.0.1" }
+}

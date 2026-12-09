@@ -1,19 +1,23 @@
 # wasm-vm example: run a Linux container
 
 Boot a container rootfs (erofs distro) in a wasm-vm worker and serve it over HTTP.
-`nginx.json` is the nginx manifest; `gitea.json` is a Go app + sqlite manifest.
+Manifests here: `nginx.json` (static server), `gitea.json` (Go app + sqlite),
+`wordpress.json` (php + sqlite; see `wordpress/`).
 
 ![nginx container booting in a wasm-vm worker](../../website/media/wasm-vm-nginx.gif)
 
 Verified on unkernel v0.3.0-261208 (`unkernel-up.wasm`):
-- nginx:alpine (63 MB erofs) — `curl` returns `<title>Welcome to nginx!</title>`, boot ~135 ms.
+- nginx:alpine (63 MB erofs, musl) — `curl` returns `<title>Welcome to nginx!</title>`, boot ~135 ms.
 - gitea (190 MB erofs, Go + sqlite) — serves the install page, boot ~90 ms.
+- WordPress (php-cli + sqlite drop-in, glibc Debian) — serves `/wp-admin/install.php`.
 - debian.erofs (77 MB, glibc) — Debian 13 / glibc 2.41 boots.
 
 Reference: `docs/wasm-vm.md`. Tool prerequisites: `scripts/wasm-vm-doctor.sh`
-(node, docker, erofs-utils, curl, jq). Images must be arm64. Both musl (alpine)
-and glibc (debian) userspaces boot; the distro init is injected, so the image's
-own init (s6/systemd) is not required.
+(node, docker, erofs-utils, curl, jq). Images must be arm64 with a `/bin/sh`. Both
+musl (alpine) and glibc (debian, php, …) boot: the distro init is injected, and
+`build-distro-erofs.sh` injects a static busybox when the image lacks one, so the
+image's own init (s6/systemd) is not required. The overlay root is read-only —
+apps write to `/tmp` (or a tmpfs mounted over a path in the manifest `command`).
 
 ## Steps
 
