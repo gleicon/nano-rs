@@ -38,6 +38,10 @@ fi
 
 PKG_DIR="$1"
 OUT="${2:-$PKG_DIR/unkernel.bundle.fetch.js}"
+# esbuild runs from inside $PKG_DIR (its entry imports ./dist/web.mjs), so a
+# relative --outfile would land in the package dir, not where the caller asked.
+# Absolutize against the invoking cwd.
+case "$OUT" in /*) ;; *) OUT="$PWD/$OUT" ;; esac
 
 if [[ ! -f "$PKG_DIR/dist/web.mjs" ]]; then
   echo "error: $PKG_DIR/dist/web.mjs not found — not an unkernel package dir" >&2

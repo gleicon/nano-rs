@@ -3,6 +3,22 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.11.0] - 2026-12-08
+
+### Added
+
+- **gitea container example** (`examples/wasm-vm/gitea.json`) — the `gitea/gitea` image (Go binary + sqlite, 190 MB erofs) as a wasm-vm server app. Documents running the app as non-root (`su git`, gitea's `mustNotRunAsRoot`) and pointing `GITEA_CUSTOM` + the sqlite path at `/tmp` (the overlay root is read-only).
+- **nginx boot recording** — `website/media/wasm-vm-nginx.gif` (and the `.cast` source), referenced from `README.md`, `docs/wasm-vm.md`, and the example README.
+
+### Changed
+
+- **wasm-vm docs/examples/site use `unkernel-up.wasm`** (the uniprocessor kernel build) — nano pumps one event loop per guest, so the `up` build is the right profile (~11 MB vs the ~13 MB default). Verified drop-in on unkernel v0.3.0-261208: nginx:alpine, gitea, and debian boot + serve.
+- **Image requirement relaxed to arm64 + `/bin/sh`.** The kw init is injected, so the image's own init (s6/systemd/sysvinit) is irrelevant; both musl (alpine) and glibc (debian 13 / glibc 2.41, gitea) userspaces boot. `FROM scratch` / single-static-binary images (no shell) remain unsupported. `fetch-wasm-vm-distro.sh` fetches `alpine` or `debian` from the release, checksum-verified against `distros.json`.
+
+### Fixed
+
+- **`build-wasm-vm-bundle.sh` wrote the bundle into the package dir** when given a relative output path: esbuild runs from inside `$PKG_DIR` with the `--outfile` as passed, so a relative path resolved there, and the final `wc -c` in the original cwd missed it (`No such file or directory`). The output path is now absolutized against the invoking cwd.
+
 ## [2.10.0] - 2026-12-05
 
 ### Added

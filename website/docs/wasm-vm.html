@@ -81,7 +81,7 @@ scripts/build-wasm-vm-bundle.sh package unkernel.bundle.fetch.js</pre></div>
                     <li>
                         <div class="text-white font-medium mb-2">2. Build a distro from the nginx image</div>
                         <div class="bg-slate-900 border border-slate-800 rounded-lg px-4 py-3 overflow-x-auto"><pre class="text-sm text-slate-300">scripts/build-distro-erofs.sh nginx:alpine nginx nginx.erofs</pre></div>
-                        <p class="text-slate-500 text-sm mt-2">Pulls the <code class="text-slate-300">linux/arm64</code> image, sets <code class="text-slate-300">/sbin/init</code> to busybox with the kw inittab, and writes a <code class="text-slate-300">kwroot</code> erofs (block size 4096). Use any arm64 busybox/alpine-based image.</p>
+                        <p class="text-slate-500 text-sm mt-2">Pulls the <code class="text-slate-300">linux/arm64</code> image, sets <code class="text-slate-300">/sbin/init</code> to busybox with the kw inittab, and writes a <code class="text-slate-300">kwroot</code> erofs (block size 4096). Any arm64 image with <code class="text-slate-300">/bin/sh</code> works &mdash; the kw init is injected, so musl (alpine) and glibc (debian) both boot. Prebuilt: <code class="text-slate-300">scripts/fetch-wasm-vm-distro.sh &lt;pkg&gt; alpine|debian out.erofs</code>.</p>
                     </li>
                     <li>
                         <div class="text-white font-medium mb-2">3. Write the manifest (nginx.json)</div>
@@ -90,7 +90,7 @@ scripts/build-wasm-vm-bundle.sh package unkernel.bundle.fetch.js</pre></div>
     "hostname": "nginx.local",
     "entrypoint": "",
     "wasm_vm": {
-      "kernel": "/abs/package/dist/unkernel.wasm",
+      "kernel": "/abs/unkernel-up.wasm",
       "bundle": "/abs/unkernel.bundle.fetch.js",
       "distro": "/abs/nginx.erofs",
       "command": "/docker-entrypoint.sh nginx -g 'daemon off;' &",

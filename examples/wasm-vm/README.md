@@ -1,13 +1,19 @@
-# wasm-vm example: run the nginx container
+# wasm-vm example: run a Linux container
 
-Boot a distro built from the `nginx:alpine` Docker image in a wasm-vm worker and
-serve its default page over HTTP. `nginx.json` in this directory is the manifest.
+Boot a container rootfs (erofs distro) in a wasm-vm worker and serve it over HTTP.
+`nginx.json` is the nginx manifest; `gitea.json` is a Go app + sqlite manifest.
 
-Verified: `curl` returns `<title>Welcome to nginx!</title>` (HTTP 200).
+![nginx container booting in a wasm-vm worker](../../website/media/wasm-vm-nginx.gif)
+
+Verified on unkernel v0.3.0-261208 (`unkernel-up.wasm`):
+- nginx:alpine (63 MB erofs) — `curl` returns `<title>Welcome to nginx!</title>`, boot ~135 ms.
+- gitea (190 MB erofs, Go + sqlite) — serves the install page, boot ~90 ms.
+- debian.erofs (77 MB, glibc) — Debian 13 / glibc 2.41 boots.
 
 Reference: `docs/wasm-vm.md`. Tool prerequisites: `scripts/wasm-vm-doctor.sh`
-(node, docker, erofs-utils, curl, jq). Supported images are arm64 and
-busybox/alpine-based (alpine, nginx:alpine, python:alpine, node:alpine, …).
+(node, docker, erofs-utils, curl, jq). Images must be arm64. Both musl (alpine)
+and glibc (debian) userspaces boot; the distro init is injected, so the image's
+own init (s6/systemd) is not required.
 
 ## Steps
 
@@ -23,17 +29,31 @@ busybox/alpine-based (alpine, nginx:alpine, python:alpine, node:alpine, …).
 
    ```
    scripts/build-wasm-vm-bundle.sh <pkg> ./out/unkernel.bundle.fetch.js
-   # kernel wasm is at <pkg>/dist/unkernel.wasm
    ```
 
-3. Build a distro from the nginx image (needs docker + erofs-utils):
+   The kernel wasm is a release asset. nano pumps one event loop per guest
+   (uniprocessor), so use the `up` build:
+
+   ```
+   # download unkernel-up.wasm from the matching release, e.g.
+   # https://github.com/pithings/unkernel/releases/download/v<ver>/unkernel-up.wasm
+   ```
+
+3. Get a distro. Prebuilt (curl, checksum-verified against the release's
+   `distros.json`):
+
+   ```
+   scripts/fetch-wasm-vm-distro.sh <pkg> alpine ./out/alpine.erofs   # or: debian
+   ```
+
+   Or build one from any arm64 image (needs docker + erofs-utils):
 
    ```
    scripts/build-distro-erofs.sh nginx:alpine nginx ./out/nginx.erofs
    ```
 
 4. Edit `nginx.json`: replace the three `REPLACE/...` paths with the absolute
-   paths to `unkernel.wasm`, `./out/unkernel.bundle.fetch.js`, and
+   paths to `unkernel-up.wasm`, `./out/unkernel.bundle.fetch.js`, and
    `./out/nginx.erofs`.
 
 5. Run the daemon (boots the guest, logs the image boot time):
@@ -61,6 +81,20 @@ busybox/alpine-based (alpine, nginx:alpine, python:alpine, node:alpine, …).
    In `--write` mode Ctrl-C reaches the guest; detach with Ctrl-]. Run the
    daemon and the console in separate terminals.
 
+## gitea (app + sqlite)
+
+`gitea.json` boots the `gitea/gitea` image (Go binary + sqlite), 190 MB erofs.
+Build the distro (`scripts/build-distro-erofs.sh gitea/gitea gitea ./out/gitea.erofs`),
+set the three paths as above, then `curl -H 'Host: gitea.local' http://127.0.0.1:8101/`
+reaches the install page.
+
+Two gitea-specific points, handled in `gitea.json`'s `command`:
+
+- gitea refuses to run as root (`mustNotRunAsRoot`); the injected init runs as
+  root, so the command adds a `git` user and runs `su git -c 'gitea web …'`.
+- gitea's `GITEA_CUSTOM` defaults to `/data`, which is on the read-only overlay;
+  point it and the sqlite path at `/tmp` (writable tmpfs, ephemeral).
+
 ## Notes
 
 - `command` starts the image's workload (nginx's entrypoint here); `port` is the
@@ -70,5 +104,6 @@ busybox/alpine-based (alpine, nginx:alpine, python:alpine, node:alpine, …).
   with `GET /admin/ps`.
 - `idle_tick_ms` (server mode, ≥100) pumps the resident guest every N ms to keep
   it warm; unset/`0` keeps it frozen between requests. See `docs/wasm-vm.md`.
-- Other arm64 busybox/alpine images work the same way: build the distro from the
-  image, set `command` to its server start-up, and set `port` to its listen port.
+- Any arm64 image works: build or fetch the distro, set `command` to its server
+  start-up, set `port` to its listen port. Writes outside `/tmp` hit the read-only
+  overlay — point data/config dirs at `/tmp` (ephemeral).

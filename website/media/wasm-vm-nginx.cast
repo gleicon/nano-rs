@@ -1,0 +1,13 @@
+{"version":3,"term":{"cols":80,"rows":24},"timestamp":1796776896,"command":"bash demo_nginx.sh","env":{"SHELL":"/bin/bash"}}
+[0.009, "o", "\u001b[1;32m$ \u001b[0m cat nginx.json   # kernel=unkernel-up.wasm, distro=nginx:alpine erofs\r\n"]
+[0.068, "o", "{\r\n    \"apps\": [\r\n        {\r\n            \"hostname\": \"nginx.local\",\r\n            \"entrypoint\": \"\",\r\n            \"wasm_vm\": {\r\n                \"kernel\": \"unkernel-up.wasm\",\r\n                \"bundle\": \"bundle-0308.js\",\r\n                \"distro\": \"nginx.erofs\",\r\n                \"command\": \"/docker-entrypoint.sh nginx -g 'daemon off;' &\",\r\n                \"mode\": \"server\",\r\n                \"port\": 80,\r\n                \"eager_boot\": true\r\n            },\r\n            \"limits\": {\r\n                \"memory_mb\": 1024,\r\n                \"workers\": 1,\r\n                \"timeout_secs\": 120\r\n            }\r\n        }\r\n"]
+[0.003, "o", "\r\n"]
+[0.000, "o", "\u001b[1;32m$ \u001b[0m nano-rs run --config nginx.json\r\n"]
+[0.321, "o", "resident wasm-vm image ready in 137 ms (distro)\r\n"]
+[0.000, "o", "\r\n"]
+[0.000, "o", "\u001b[1;32m$ \u001b[0m curl -H 'Host: nginx.local' http://127.0.0.1:9490/\r\n"]
+[0.291, "o", "<title>Welcome to nginx!</title>\r\n<h1>Welcome to nginx!</h1>\r\n"]
+[0.000, "o", "\r\n"]
+[0.000, "o", "\u001b[1;32m$ \u001b[0m # Linux container (nginx on alpine erofs) served from a V8 isolate, no docker at run time\r\n"]
+[0.508, "o", "demo_nginx.sh: line 26: 46688 Killed: 9                  RUST_LOG=info \"$NANO\" run --config \"$S/nginx_up.json\" > \"$S/demo.log\" 2>&1\r\n"]
+[0.001, "x", "0"]

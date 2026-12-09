@@ -226,6 +226,12 @@ container rootfs mounted as an erofs distro. Enables sandboxed and non-JS
 workers. Not a container runtime: no OCI CMD execution, no orchestration;
 request/response bodies are buffered. Part of the default `nano` build.
 
+![nginx container in a wasm-vm worker](website/media/wasm-vm-nginx.gif)
+
+Verified arm64 images (unkernel v0.3.0-261208, `unkernel-up.wasm`): nginx:alpine
+(musl), debian 13 (glibc), gitea (Go + sqlite). Any arm64 image with `/bin/sh`
+boots — the kw init is injected, so the image's own init is irrelevant.
+
 See **[wasm-vm worker](docs/wasm-vm.md)** for the image pipeline, manifest, and
 console; `docs/wasm-vm-architecture.md` for the architecture.
 

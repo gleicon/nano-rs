@@ -6,6 +6,8 @@ isolate and serves it over HTTP. It is part of the default `nano` build.
 Architecture and internals: `docs/wasm-vm-architecture.md`. Runnable example:
 `examples/wasm-vm/`.
 
+![nginx container booting in a wasm-vm worker](../website/media/wasm-vm-nginx.gif)
+
 Two modes, set by `wasm_vm.mode`:
 
 - `exec` — each request boots a guest, runs the command, returns its output.
@@ -64,20 +66,25 @@ tools at run time):
 - **Loader bundle** — `scripts/build-wasm-vm-bundle.sh <unkernel-package-dir>
   unkernel.bundle.fetch.js` flattens unkernel's loader (`dist/web.mjs`) into one
   IIFE with a pinned esbuild. The canonical entry is `scripts/wasm-vm-bundle-entry.mjs`.
-- **Kernel wasm** — the package's `dist/unkernel.wasm`.
+- **Kernel wasm** — a release asset. The release ships three builds:
+  `unkernel-up.wasm` (uniprocessor, ~11 MB), `unkernel-smp.wasm` (~12 MB), and the
+  default `unkernel.wasm`. nano pumps one event loop per guest, so use the `up`
+  build.
 - **Distro image** (optional) — see below.
 
 ## Distro images
 
 Without a distro the guest is the base busybox shell. With one it boots a real
-userland (Alpine with `apk`, nginx, …). A distro is an erofs labelled `kwroot`
-(block size 4096) with an arm64 busybox user space, `/sbin/init` → busybox, and
-the kw `/etc/inittab`. `build-distro-erofs.sh` adds the init glue to an OCI image.
+userland (Alpine with `apk`, Debian with `apt`, nginx, …). A distro is an erofs
+labelled `kwroot` (block size 4096) with an arm64 user space, `/sbin/init` →
+busybox, and the kw `/etc/inittab`. `build-distro-erofs.sh` adds the init glue to
+an OCI image.
 
-Prebuilt (curl, checksum-verified against the release index):
+Prebuilt (curl, checksum-verified against the release's `distros.json`):
 
 ```
 scripts/fetch-wasm-vm-distro.sh <unkernel-package-dir> alpine alpine.erofs
+scripts/fetch-wasm-vm-distro.sh <unkernel-package-dir> debian debian.erofs
 ```
 
 From your own OCI image (docker + erofs-utils):
@@ -91,9 +98,10 @@ It pulls the `linux/arm64` image, exports its root file system, points
 guest agent `kwbox tty serve` and networking — these live in unkernel's base
 layer and show through the overlay), adds the `/usr/lib/kw-distro` marker, and
 runs `mkfs.erofs -b 4096 -L kwroot` (block size must be <= the guest page size).
-The image must be **arm64** and **busybox/alpine-based** (its init reads
-`/etc/inittab`): alpine, nginx:alpine, python:alpine, node:alpine, redis:alpine,
-… A `FROM scratch` or non-busybox (systemd/sysvinit) image is unsupported. The
+The image must be **arm64** and have a working `/bin/sh`. The image's own init
+(s6/systemd/sysvinit) is not used — the kw init is injected — so both musl
+(alpine, nginx:alpine, …) and glibc (debian, gitea, …) userspaces boot. A
+`FROM scratch` / single-static-binary image (no shell) is unsupported. The
 manifest `command` starts the workload. This boots a userland; it is not a full
 container runtime.
 
@@ -207,9 +215,9 @@ Operational notes:
   accordingly (an nginx:alpine distro is ~60 MB).
 - Not a container runtime: no image layers at run time, no orchestration. The
   manifest `command` runs the image's entrypoint/cmd and boots a userland.
-- Images must be arm64 and busybox/alpine-based (the distro init reads
-  `/etc/inittab`). `FROM scratch` and non-busybox (systemd/sysvinit) images are
-  not supported.
+- Images must be arm64 and have a working `/bin/sh`. The kw init is injected, so
+  the image's own init is irrelevant; musl (alpine) and glibc (debian) both boot.
+  `FROM scratch` / single-static-binary images (no shell) are not supported.
 
 ## Troubleshooting
 
