@@ -109,15 +109,14 @@ impl NetPolicy {
         !self.allow_all && self.rules.is_empty()
     }
 
-    /// Whether the guest may resolve names: `allow_all`, or a rule that permits
-    /// port 53 (the `dns` preset). Without this, DNS lookups are refused so a guest
-    /// with no DNS rule cannot use the host resolver as an exfil/scan channel.
+    /// Whether the guest may resolve names: `allow_all`, or a rule that *explicitly*
+    /// lists port 53 (the `dns` preset). An any-port rule (empty `ports`) does NOT
+    /// grant DNS — DNS to the host resolver must be opted into on purpose, so a
+    /// narrow "all ports to host X" rule can't incidentally enable name resolution.
+    /// Without this, lookups are refused so a guest cannot use the host resolver as
+    /// an exfil/scan channel.
     pub fn allows_dns(&self) -> bool {
-        self.allow_all
-            || self
-                .rules
-                .iter()
-                .any(|r| r.ports.is_empty() || r.ports.contains(&53))
+        self.allow_all || self.rules.iter().any(|r| r.ports.contains(&53))
     }
 }
 
@@ -260,6 +259,12 @@ mod tests {
             ..Default::default()
         };
         assert!(!web.allows_dns());
+        // An any-port rule must NOT incidentally grant DNS (policy-differential).
+        let anyport = NetPolicy {
+            rules: vec![NetRule { proto: NetProto::Tcp, cidr: Ipv4Cidr::parse("1.2.3.4/32").unwrap(), ports: vec![] }],
+            ..Default::default()
+        };
+        assert!(!anyport.allows_dns());
     }
 
     #[test]

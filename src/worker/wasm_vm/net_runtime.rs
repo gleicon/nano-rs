@@ -16,7 +16,9 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, ToSocketAddrs};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -35,8 +37,12 @@ const NET_EVENTS_PER_DRAIN_MAX: usize = 256;
 /// full, which stops reading the socket and applies TCP backpressure — so a fast
 /// server cannot pile unbounded bytes into host memory ahead of the isolate.
 const NET_EVENT_QUEUE_CAP: usize = 1024;
-/// Max concurrent connections one guest may hold open (DoS cap).
+/// Max concurrent connections one guest may hold open (DoS cap). Counted by live
+/// socket tasks, not map entries, so connect/destroy churn cannot bypass it.
 const NET_CONNS_MAX: usize = 128;
+/// Bound on a pending TCP connect, so a hanging connect cannot pin a task (and its
+/// slot in the live-connection count) indefinitely.
+const NET_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Cap on resolved addresses returned to the guest for one name.
 const NET_LOOKUP_ADDRS_MAX: usize = 8;
 /// tokio worker threads for all guests' sockets.
@@ -82,6 +88,10 @@ struct WorkerNet {
     conns: HashMap<u64, Conn>,
     ev_tx: Sender<NetEvent>,
     ev_rx: Receiver<NetEvent>,
+    /// Live socket tasks, incremented in `connect`, decremented when a task exits.
+    /// The connection cap reads this (not `conns.len()`), so rapid connect/destroy
+    /// cannot leave orphaned in-flight tasks above the cap.
+    live: Arc<AtomicUsize>,
 }
 
 thread_local! {
@@ -99,6 +109,7 @@ pub fn init_worker(policy: NetPolicy) {
             conns: HashMap::new(),
             ev_tx,
             ev_rx,
+            live: Arc::new(AtomicUsize::new(0)),
         });
     });
 }
@@ -134,15 +145,17 @@ pub fn connect(host: &str, port: u16) -> i64 {
         if !w.policy.allows(NetProto::Tcp, ip, port) {
             return -1;
         }
-        if w.conns.len() >= NET_CONNS_MAX {
+        if w.live.load(Ordering::Relaxed) >= NET_CONNS_MAX {
             return -1;
         }
         let id = w.next_id;
         w.next_id += 1;
         let (write_tx, write_rx) = unbounded_channel();
         w.conns.insert(id, Conn { write_tx });
+        w.live.fetch_add(1, Ordering::Relaxed);
         let ev = w.ev_tx.clone();
-        runtime().spawn(conn_task(id, ip, port, write_rx, ev));
+        let live = w.live.clone();
+        runtime().spawn(conn_task(id, ip, port, write_rx, ev, live));
         id as i64
     })
 }
@@ -213,10 +226,20 @@ async fn conn_task(
     port: u16,
     mut write_rx: UnboundedReceiver<WriteCmd>,
     ev: Sender<NetEvent>,
+    live: Arc<AtomicUsize>,
 ) {
-    let stream = match TcpStream::connect((ip, port)).await {
-        Ok(s) => s,
-        Err(_) => {
+    // Release the live-connection slot whenever this task exits, by any path.
+    struct Slot(Arc<AtomicUsize>);
+    impl Drop for Slot {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+    let _slot = Slot(live);
+
+    let stream = match tokio::time::timeout(NET_CONNECT_TIMEOUT, TcpStream::connect((ip, port))).await {
+        Ok(Ok(s)) => s,
+        _ => {
             let _ = ev.send(NetEvent::Close(id, true)).await;
             return;
         }

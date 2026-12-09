@@ -3,6 +3,12 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.15.2] - 2026-12-09
+
+### Security
+
+- **Egress hardening, round 2.** (1) The per-guest connection cap now counts **live socket tasks** (an `Arc<AtomicUsize>` released when the task exits), not live map entries, so rapid connect/destroy churn can't orphan in-flight tasks above the cap; and a pending `TcpStream::connect` is bounded by a 10 s timeout so a hanging connect can't pin a slot. (2) `allows_dns` now requires a rule that **explicitly lists port 53** (or `allow_all`) — an any-port rule (empty `ports`) no longer incidentally grants host-resolver DNS, closing a policy-differential.
+
 ## [2.15.1] - 2026-12-09
 
 ### Security
