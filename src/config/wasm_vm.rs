@@ -86,7 +86,17 @@ fn default_wasm_vm_port() -> u16 {
 /// parties must allowlist distro hosts before fetching (SSRF); it is not done here
 /// because the feature's purpose is self-hosting (loopback/LAN/S3), which a
 /// private-IP block would defeat.
+/// URL reduced to `scheme://host/path` for logs — drops userinfo, query and
+/// fragment, where a presigned-URL signature or credentials would live.
+fn redact_url(url: &str) -> String {
+    match reqwest::Url::parse(url) {
+        Ok(u) => format!("{}://{}{}", u.scheme(), u.host_str().unwrap_or(""), u.path()),
+        Err(_) => "<distro url>".to_string(),
+    }
+}
+
 fn download_distro(url: &str) -> anyhow::Result<Vec<u8>> {
+    use std::io::Read;
     const WASM_VM_DISTRO_DOWNLOAD_BYTES_MAX: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB
     const WASM_VM_DISTRO_DOWNLOAD_TIMEOUT_SECS: u64 = 300;
     let url = url.to_string();
@@ -94,17 +104,27 @@ fn download_distro(url: &str) -> anyhow::Result<Vec<u8>> {
         let client = reqwest::blocking::Client::builder()
             .timeout(std::time::Duration::from_secs(WASM_VM_DISTRO_DOWNLOAD_TIMEOUT_SECS))
             .build()?;
-        let resp = client.get(&url).send()?.error_for_status()?;
-        if let Some(len) = resp.content_length() {
-            if len > WASM_VM_DISTRO_DOWNLOAD_BYTES_MAX {
-                return Err(anyhow::anyhow!("distro {len} bytes exceeds {WASM_VM_DISTRO_DOWNLOAD_BYTES_MAX}"));
-            }
+        // `without_url()` keeps a presigned-S3 signature or userinfo out of the
+        // error text (reqwest embeds the full URL in transport errors otherwise).
+        let resp = client
+            .get(&url)
+            .send()
+            .map_err(|e| anyhow::anyhow!("distro request failed: {}", e.without_url()))?
+            .error_for_status()
+            .map_err(|e| anyhow::anyhow!("distro returned an error status: {}", e.without_url()))?;
+        // Read through a bounded reader so a body larger than the cap (or a lying
+        // Content-Length) is refused instead of buffered whole — never trust the
+        // declared length. `take` yields at most MAX+1 bytes; MAX+1 means over cap.
+        let mut buf = Vec::new();
+        resp.take(WASM_VM_DISTRO_DOWNLOAD_BYTES_MAX + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| anyhow::anyhow!("reading distro body: {e}"))?;
+        if buf.len() as u64 > WASM_VM_DISTRO_DOWNLOAD_BYTES_MAX {
+            return Err(anyhow::anyhow!(
+                "distro exceeds the {WASM_VM_DISTRO_DOWNLOAD_BYTES_MAX}-byte cap"
+            ));
         }
-        let bytes = resp.bytes()?;
-        if bytes.len() as u64 > WASM_VM_DISTRO_DOWNLOAD_BYTES_MAX {
-            return Err(anyhow::anyhow!("distro {} bytes exceeds {WASM_VM_DISTRO_DOWNLOAD_BYTES_MAX}", bytes.len()));
-        }
-        Ok(bytes.to_vec())
+        Ok(buf)
     })
     .join()
     .map_err(|_| anyhow::anyhow!("distro download thread panicked"))?
@@ -209,10 +229,12 @@ impl WasmVmManifest {
         let distro_erofs = match &self.distro {
             Some(p) if p.is_empty() => None,
             Some(p) if p.starts_with("http://") || p.starts_with("https://") => {
+                // Redact query/userinfo so a presigned-URL secret never lands in logs.
+                let safe = redact_url(p);
                 let bytes = download_distro(p)
-                    .with_context(|| format!("downloading wasm-vm distro '{p}'"))?;
+                    .with_context(|| format!("downloading wasm-vm distro '{safe}'"))?;
                 if bytes.is_empty() {
-                    return Err(anyhow!("wasm-vm distro '{p}' downloaded empty"));
+                    return Err(anyhow!("wasm-vm distro '{safe}' downloaded empty"));
                 }
                 Some(std::sync::Arc::new(bytes))
             }

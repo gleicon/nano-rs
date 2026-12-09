@@ -3,6 +3,12 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.14.1] - 2026-12-09
+
+### Security
+
+- **Harden the distro URL download.** Read the body through a bounded reader (`Read::take(MAX+1)`) so an oversized body or a lying `Content-Length` is refused instead of buffered whole (host-memory DoS). Strip the URL from download errors — `reqwest::Error::without_url()` plus a `scheme://host/path` redaction — so a presigned-URL signature or userinfo never lands in logs. http stays allowed and hosts are not allowlisted by design (the feature is self-hosting over loopback/LAN/S3); operators exposing app configs to untrusted parties must allowlist distro hosts upstream.
+
 ## [2.14.0] - 2026-12-09
 
 ### Added
