@@ -250,26 +250,26 @@ fn server_worker_loop(
     info!("WasmVmWorker {} (server) starting for {}", id, hostname);
     let lifetime = image.lifetime.clone();
     let idle_tick_ms = image.idle_tick_ms;
-    // Worker 0 captures a snapshot after the first request when a snapshot_path is
-    // configured but absent (one writer, warm guest). Other workers only restore.
-    let mut snapshot_pending = id == 0
-        && image
-            .snapshot_path
-            .as_ref()
-            .is_some_and(|p| !p.exists());
+    // Worker 0 captures the snapshot baseline when a snapshot_path is configured
+    // but absent (one writer). Other workers only restore.
+    let capture_baseline = id == 0 && image.snapshot_path.as_ref().is_some_and(|p| !p.exists());
     let mut guest: Option<ResidentGuest> = None;
-    if image.eager_boot {
+    if image.eager_boot || capture_baseline {
         guest = boot_resident(id, &image, heap_limit_bytes, &stats);
+    }
+    // Capture the baseline BEFORE any client traffic: warm the guest with an
+    // internal operator probe, then snapshot. The snapshot is never taken from a
+    // guest that has served a client request, so no client/tenant request state is
+    // baked into the restored baseline.
+    if capture_baseline {
+        if let (Some(path), Some(g)) = (image.snapshot_path.as_ref(), guest.as_mut()) {
+            warm_and_capture_snapshot(id, &image, path, g);
+        }
     }
     loop {
         match next_task(&rx, hub.is_attached(), idle_tick_ms) {
             TaskPoll::Task(task) => {
                 serve_request(id, &image, heap_limit_bytes, &lifetime, &stats, &mut guest, task);
-                if snapshot_pending {
-                    if let (Some(path), Some(g)) = (image.snapshot_path.as_ref(), guest.as_mut()) {
-                        capture_snapshot(id, path, g, &mut snapshot_pending);
-                    }
-                }
                 drive_console(&hub, guest.as_mut());
             }
             TaskPoll::Tick => {
@@ -472,12 +472,39 @@ fn boot_resident(
 }
 
 /// Capture a snapshot of the warm resident guest and write it to `snapshot_path`
-/// (atomically, via a temp file + rename), so later boots restore instead of cold
-/// starting. Called once, after the first served request, on worker 0 only (one
-/// writer). The guest keeps running (`snapshot(false)`), so serving is unaffected.
-/// `pending` is cleared whether the capture succeeds or fails, so it never retries.
-fn capture_snapshot(id: u32, path: &std::path::Path, guest: &mut ResidentGuest, pending: &mut bool) {
-    *pending = false;
+/// Internal probes sent to warm the guest's server before the baseline snapshot.
+const WASM_VM_SNAPSHOT_WARMUP_TRIES: u32 = 50;
+/// Delay between warm-up probes while the guest server comes up.
+const WASM_VM_SNAPSHOT_WARMUP_SLEEP_MS: u64 = 100;
+
+/// Warm the guest with internal operator probes (a plain `GET /` to the guest's
+/// own port), then capture the baseline snapshot. The probes come from nano, never
+/// a client, so the restored baseline carries no client/tenant request state. Runs
+/// once, on worker 0, before the serve loop accepts any client traffic.
+fn warm_and_capture_snapshot(
+    id: u32,
+    image: &WasmVmImage,
+    path: &std::path::Path,
+    guest: &mut ResidentGuest,
+) {
+    let url = format!("http://localhost:{}/", image.port);
+    for _ in 0..WASM_VM_SNAPSHOT_WARMUP_TRIES {
+        let outcome = guest.fetch("GET", &url, &[], None);
+        if outcome.completed && outcome.status != 0 {
+            break; // guest connected with a real status: server is up
+        }
+        std::thread::sleep(Duration::from_millis(WASM_VM_SNAPSHOT_WARMUP_SLEEP_MS));
+    }
+    capture_snapshot(id, path, guest);
+}
+
+/// Encode the guest's current state and write it to `path` atomically. The
+/// snapshot is guest memory (may hold secrets), so the temp file is created
+/// `0o600`, `O_NOFOLLOW`, and `create_new` (never following or reusing a planted
+/// symlink), then renamed into place. The guest keeps running (`snapshot(false)`).
+fn capture_snapshot(id: u32, path: &std::path::Path, guest: &mut ResidentGuest) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
     let bytes = match guest.snapshot(false) {
         Ok(b) => b,
         Err(e) => {
@@ -485,8 +512,18 @@ fn capture_snapshot(id: u32, path: &std::path::Path, guest: &mut ResidentGuest, 
             return;
         }
     };
-    let tmp = path.with_extension("snap.tmp");
-    let wrote = std::fs::write(&tmp, &bytes).and_then(|_| std::fs::rename(&tmp, path));
+    let tmp = path.with_extension(format!("{}.snap.tmp", std::process::id()));
+    let write_tmp = || -> std::io::Result<()> {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&tmp)?;
+        f.write_all(&bytes)?;
+        f.sync_all()
+    };
+    let wrote = write_tmp().and_then(|_| std::fs::rename(&tmp, path));
     match wrote {
         Ok(()) => info!("WasmVmWorker {}: wrote snapshot ({} bytes) to {}", id, bytes.len(), path.display()),
         Err(e) => {

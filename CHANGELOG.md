@@ -3,6 +3,13 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.12.1] - 2026-12-08
+
+### Security
+
+- **wasm-vm snapshot baseline is captured before any client traffic.** 2.12.0 captured the snapshot after the first *served* request, baking that client's request state into the restored baseline (cross-request/tenant leakage, and a crafted first request could poison the baseline). Worker 0 now warms the guest with an internal `GET /` probe (operator traffic, bounded retry) and snapshots before the serve loop accepts any client request.
+- **Snapshot file written securely.** The temp file is created `create_new(true)`, mode `0o600`, `O_NOFOLLOW` (never following or reusing a planted symlink), `fsync`'d, then renamed — the snapshot holds guest memory, which may contain secrets.
+
 ## [2.12.0] - 2026-12-08
 
 ### Added

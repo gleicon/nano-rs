@@ -52,7 +52,7 @@
                     <li>&bull; <span class="text-slate-200">server</span> &mdash; one resident guest per worker; each request is one <code class="text-slate-300">vm.fetch</code> into the guest's HTTP server over vsock.</li>
                     <li>&bull; Optional operator console over a 0600 Unix socket (read-only, or interactive raw-TTY).</li>
                     <li>&bull; Optional container rootfs mounted read-only as an erofs distro.</li>
-                    <li>&bull; Optional <span class="text-slate-200">snapshot restore</span> (<code class="text-slate-300">snapshot_path</code>): capture a warm guest after the first request, restore it on later boots to skip cold start.</li>
+                    <li>&bull; Optional <span class="text-slate-200">snapshot restore</span> (<code class="text-slate-300">snapshot_path</code>): capture a warm guest from an internal probe before serving traffic, restore it on later boots to skip cold start.</li>
                     <li>&bull; Not a full container runtime: no image layers at run time, no orchestration; request/response bodies are buffered.</li>
                 </ul>
             </section>
