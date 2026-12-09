@@ -118,7 +118,11 @@ container runtime.
       "console_allow_write": true,
       "eager_boot": true,
       "idle_tick_ms": 250,
-      "snapshot_path": "/var/lib/nano/app.snap"
+      "snapshot_path": "/var/lib/nano/app.snap",
+      "network": {
+        "presets": ["dns", "https"],
+        "egress": [{ "proto": "tcp", "to": "10.1.2.3/32", "ports": [5432] }]
+      }
     },
     "limits": { "memory_mb": 512, "workers": 1, "timeout_secs": 60 }
   }],
@@ -154,6 +158,7 @@ Notes:
   needs unkernel >= v0.3.0-261208.
   The win scales with cold-start cost: large for a slow binder (a migrating app),
   negligible for one that binds instantly (nginx).
+- `network` opens guest egress; absent = **deny-all** (no outbound). See Networking.
 - `/` inside a distro is a read-only overlay — write to `/tmp`.
 
 Run with `nano-rs run --config app.json`; reach it at the `server.port`
@@ -183,6 +188,44 @@ nano-rs worker console app.local --worker 2       # attach to worker 2 (default 
 The control socket is a `0600` Unix socket in a private per-uid `0700` dir,
 authorized by peer uid (same user only). Override its path with
 `NANO_CONTROL_SOCK` on both the daemon and the console client.
+
+## Networking
+
+The guest has **no outbound network** unless the manifest's `wasm_vm.network`
+opens it — deny-by-default, modeled on cloud security groups. nano runs the
+guest's TCP connections and DNS lookups on real host sockets (no Wisp, no proxy);
+the policy is enforced host-side, so the guest cannot bypass it.
+
+```json
+"network": {
+  "presets": ["dns", "https"],
+  "egress": [
+    { "proto": "tcp", "to": "0.0.0.0/0", "ports": [80, 443] },
+    { "proto": "tcp", "to": "10.1.2.3/32", "ports": [5432] }
+  ],
+  "allow_private": false,
+  "allow_all": false
+}
+```
+
+- **Deny-all by default.** No `network` (or empty rules) = no egress. A connection
+  is allowed only if a rule matches its resolved IPv4 + port + proto.
+- **`egress`** rules: `{ proto: "tcp"|"udp", to: "<IPv4 CIDR>", ports: [..] }`.
+  Empty `ports` = any port.
+- **`presets`** expand to standard rules: `dns`, `http`, `https`, `web` (80+443),
+  `postgres`, `mysql`, `redis`, `smtp`, `ntp`.
+- **`allow_private: false`** is a hard floor: loopback, RFC1918/CGNAT private,
+  link-local and the cloud-metadata address (`169.254.169.254`) are refused even
+  under a `0.0.0.0/0` rule or `allow_all`, unless set to `true` (dangerous — only
+  for a trusted guest that must reach internal hosts).
+- **`allow_all: true`** permits every destination and port (still subject to the
+  floor). The trusted single-tenant escape hatch.
+
+A refused connection reaches the guest as a connection reset; a name that does not
+resolve, as a DNS failure. Slice limits: **TCP + DNS only** — UDP other than the
+guest's own DHCP/DNS is not carried yet, and there is no read backpressure, so a
+very large, slow download buffers host-side. Enough for `apk`/`apt`, `git`, HTTPS
+APIs and TCP database clients.
 
 ## Licensing & dependencies
 
@@ -220,6 +263,8 @@ Operational notes:
 - Images must be arm64 and have a working `/bin/sh`. The kw init is injected, so
   the image's own init is irrelevant; musl (alpine) and glibc (debian) both boot.
   `FROM scratch` / single-static-binary images (no shell) are not supported.
+- Guest networking is deny-all until `network` opens it, and currently carries
+  TCP + DNS only (no UDP beyond the guest's DHCP/DNS; no read backpressure yet).
 
 ## Troubleshooting
 

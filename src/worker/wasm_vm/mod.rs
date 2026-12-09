@@ -14,6 +14,8 @@
 
 pub mod console;
 mod host;
+pub mod net_policy;
+pub mod net_runtime;
 pub mod pool;
 pub mod resident;
 mod shim;
@@ -267,6 +269,9 @@ fn run_boot<T>(
         inject_array_buffer(&mut cs, context, "__distro", distro);
     }
     run_script(&mut cs, "prelude", shim::PRELUDE_JS).context("install tab host shim")?;
+    let net_armed = net_runtime::is_armed();
+    run_script(&mut cs, "net-arm", &format!("globalThis.__netEnabled={net_armed};"))
+        .context("set wasm-vm net flag")?;
     load_bundle(&mut cs, bundle_js)?;
     run_script(&mut cs, "boot", boot_js).context("kick wasm-vm boot")?;
 
@@ -368,6 +373,11 @@ fn bind_host_functions(
     bind_fn(scope, context, "__log", host::host_log);
     bind_fn(scope, context, "__setTimeout", host::set_timeout);
     bind_fn(scope, context, "__clearTimeout", host::clear_timeout);
+    bind_fn(scope, context, "__netConnect", host::net_connect);
+    bind_fn(scope, context, "__netWrite", host::net_write);
+    bind_fn(scope, context, "__netEnd", host::net_end);
+    bind_fn(scope, context, "__netDestroy", host::net_destroy);
+    bind_fn(scope, context, "__netLookup", host::net_lookup);
 }
 
 /// Bind one Rust callback as a global function named `name`.
@@ -551,6 +561,7 @@ pub(super) fn drive_event_loop_until(
         iterations += 1;
 
         host::fire_due_timers(cs);
+        net_runtime::drain(cs);
         for _ in 0..EVENT_LOOP_PUMP_ITERATIONS {
             let isolate: &v8::Isolate = &**cs;
             v8::Platform::pump_message_loop(platform, isolate, false);

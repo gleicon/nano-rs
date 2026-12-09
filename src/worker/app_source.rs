@@ -59,6 +59,9 @@ pub struct WasmVmImage {
     /// from it if present, else worker 0 captures one after the first request. See
     /// `config::WasmVmManifest::snapshot_path`.
     pub snapshot_path: Option<std::path::PathBuf>,
+    /// Guest egress policy (the "security group"). Default is deny-all — the guest
+    /// has no outbound network unless the manifest's `network` opens rules.
+    pub net_policy: crate::worker::wasm_vm::net_policy::NetPolicy,
 }
 
 impl std::fmt::Debug for WasmVmImage {
@@ -69,6 +72,8 @@ impl std::fmt::Debug for WasmVmImage {
             .field("bundle_js_bytes", &self.bundle_js.len())
             .field("command", &self.command)
             .field("snapshot_path", &self.snapshot_path)
+            .field("net_egress_rules", &self.net_policy.rules.len())
+            .field("net_allow_all", &self.net_policy.allow_all)
             .finish()
     }
 }

@@ -3,6 +3,12 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.15.0] - 2026-12-09
+
+### Added
+
+- **Guest networking (egress), deny-by-default.** `wasm_vm.network` opens guest outbound; absent, the guest has no network. nano runs the guest's TCP connections and DNS on real host sockets — no Wisp, no proxy, no second process — bridged through a new `NetBackend` (shim + host functions) with events drained in the pump loop. The policy is a cloud-security-group model enforced host-side (the guest can't bypass it): `egress` rules `{proto: tcp|udp, to: <IPv4 CIDR>, ports: [..]}`, `presets` (`dns`, `http`, `https`, `web`, `postgres`, `mysql`, `redis`, `smtp`, `ntp`), an `allow_private` hard floor that refuses loopback/RFC1918/CGNAT/link-local and the `169.254.169.254` metadata address even under `0.0.0.0/0` unless opted in, and an `allow_all` escape hatch for trusted single-tenant. Scope: TCP + DNS (no UDP beyond the guest's DHCP/DNS, no read backpressure yet). Example `examples/wasm-vm/egress.json`. Verified live: `wget` egresses when a rule allows it; deny-default blocks all outbound; a port/CIDR mismatch is refused (resolve ok, connect reset).
+
 ## [2.14.1] - 2026-12-09
 
 ### Security

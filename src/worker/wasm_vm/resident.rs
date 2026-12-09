@@ -260,6 +260,10 @@ impl ResidentGuest {
                 super::inject_array_buffer(&mut cs, context, "__restore", snapshot);
             }
             super::run_script(&mut cs, "prelude", shim::PRELUDE_JS).context("install tab host shim")?;
+            // Enable the guest network backend only when this worker armed a policy.
+            let net_armed = super::net_runtime::is_armed();
+            super::run_script(&mut cs, "net-arm", &format!("globalThis.__netEnabled={net_armed};"))
+                .context("set wasm-vm net flag")?;
             super::load_bundle(&mut cs, bundle_js)?;
             super::run_script(&mut cs, "resident-boot", &build_resident_boot(server_command))
                 .context("kick resident wasm-vm boot")?;

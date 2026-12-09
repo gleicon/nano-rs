@@ -68,11 +68,80 @@ pub struct WasmVmManifest {
     /// file is removed, and the guest cold-boots (self-healing across upgrades).
     #[serde(default)]
     pub snapshot_path: Option<String>,
+    /// Guest egress policy (the "security group"). Absent = deny-all: the guest has
+    /// no outbound network. See [`NetworkConfig`].
+    #[serde(default)]
+    pub network: Option<NetworkConfig>,
+}
+
+/// Egress policy for a wasm-vm guest, modeled on cloud security groups:
+/// deny-by-default, allow-only rules, with a hard floor on private/metadata
+/// addresses. Compiled to a `NetPolicy` enforced host-side.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct NetworkConfig {
+    /// Allow rules; a destination is permitted if any matches.
+    #[serde(default)]
+    pub egress: Vec<EgressRule>,
+    /// Named presets expanding to standard rules: `dns`, `http`, `https`, `web`,
+    /// `postgres`, `mysql`, `redis`, `smtp`, `ntp`.
+    #[serde(default)]
+    pub presets: Vec<String>,
+    /// Drop the private/loopback/link-local/metadata floor (opt-in; dangerous).
+    #[serde(default)]
+    pub allow_private: bool,
+    /// Allow all destinations and ports (still subject to the floor unless
+    /// `allow_private`). Trusted single-tenant escape hatch.
+    #[serde(default)]
+    pub allow_all: bool,
+}
+
+/// One egress allow rule.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct EgressRule {
+    /// `tcp` or `udp`.
+    pub proto: String,
+    /// Destination IPv4 CIDR, e.g. `0.0.0.0/0` or `10.1.2.3/32`.
+    pub to: String,
+    /// Allowed ports; empty = any port.
+    #[serde(default)]
+    pub ports: Vec<u16>,
 }
 
 /// Default guest HTTP server port for a `server`-mode tab.
 fn default_wasm_vm_port() -> u16 {
     8080
+}
+
+impl WasmVmManifest {
+    /// Compile the `network` config into the host-side egress policy. Absent
+    /// `network` = deny-all. Errors on an unknown preset, bad proto, or bad CIDR.
+    fn compile_net_policy(&self) -> anyhow::Result<crate::worker::wasm_vm::net_policy::NetPolicy> {
+        use crate::worker::wasm_vm::net_policy::{preset_rules, Ipv4Cidr, NetPolicy, NetProto, NetRule};
+        let mut policy = NetPolicy::default();
+        let Some(net) = &self.network else {
+            return Ok(policy);
+        };
+        policy.allow_private = net.allow_private;
+        policy.allow_all = net.allow_all;
+        for p in &net.presets {
+            let rules = preset_rules(p)
+                .ok_or_else(|| anyhow::anyhow!("unknown wasm_vm.network preset '{p}'"))?;
+            policy.rules.extend(rules);
+        }
+        for r in &net.egress {
+            let proto = match r.proto.as_str() {
+                "tcp" => NetProto::Tcp,
+                "udp" => NetProto::Udp,
+                other => return Err(anyhow::anyhow!("wasm_vm.network: bad proto '{other}' (tcp|udp)")),
+            };
+            let cidr = Ipv4Cidr::parse(&r.to)
+                .map_err(|e| anyhow::anyhow!("wasm_vm.network egress 'to': {e}"))?;
+            policy.rules.push(NetRule { proto, cidr, ports: r.ports.clone() });
+        }
+        Ok(policy)
+    }
 }
 
 /// Download a distro erofs over http(s). Runs on a dedicated thread so the
@@ -267,6 +336,7 @@ impl WasmVmManifest {
             // Normalize the "disabled" spellings (unset / 0) to None.
             idle_tick_ms: self.idle_tick_ms.filter(|&ms| ms != 0),
             snapshot_path: self.snapshot_path.as_ref().map(std::path::PathBuf::from),
+            net_policy: self.compile_net_policy()?,
         })
     }
 }

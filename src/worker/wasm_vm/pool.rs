@@ -196,6 +196,9 @@ fn exec_worker_loop(
     stats: Arc<WasmVmStats>,
 ) {
     info!("WasmVmWorker {} (exec) starting for {}", id, hostname);
+    if !image.net_policy.is_deny_all() {
+        super::net_runtime::init_worker(image.net_policy.clone());
+    }
     // Bounded by channel closure (shutdown drops the sender), so this terminates.
     while let Ok(task) = rx.recv() {
         stats.requests.fetch_add(1, Ordering::Relaxed);
@@ -248,6 +251,11 @@ fn server_worker_loop(
     stats: Arc<WasmVmStats>,
 ) {
     info!("WasmVmWorker {} (server) starting for {}", id, hostname);
+    // Arm guest egress for this worker thread if the app's policy allows anything;
+    // deny-all (the default) leaves networking off entirely.
+    if !image.net_policy.is_deny_all() {
+        super::net_runtime::init_worker(image.net_policy.clone());
+    }
     let lifetime = image.lifetime.clone();
     let idle_tick_ms = image.idle_tick_ms;
     // Worker 0 captures the snapshot baseline when a snapshot_path is configured

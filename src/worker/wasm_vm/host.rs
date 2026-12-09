@@ -179,3 +179,92 @@ pub(crate) fn reset_timers() {
     TIMERS.with(|t| t.borrow_mut().clear());
     TIMER_ID.with(|c| c.set(1));
 }
+
+// --- Guest networking bridge (see net_runtime.rs). The policy decision and the
+// sockets live host-side; these just marshal arguments. ---
+
+/// `__netConnect(host, port)` -> connection id, or `-1` if refused/off. `host` is
+/// an IPv4 literal (the guest resolved it through `__netLookup` first).
+pub(crate) fn net_connect(
+    scope: &mut v8::PinnedRef<v8::HandleScope>,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let host = args
+        .get(0)
+        .to_string(scope)
+        .map(|s| s.to_rust_string_lossy(scope))
+        .unwrap_or_default();
+    let port = args.get(1).integer_value(scope).unwrap_or(0).clamp(0, 65535) as u16;
+    rv.set_double(super::net_runtime::connect(&host, port) as f64);
+}
+
+/// `__netWrite(id, u8array)` -> queue bytes to the connection.
+pub(crate) fn net_write(
+    scope: &mut v8::PinnedRef<v8::HandleScope>,
+    args: v8::FunctionCallbackArguments,
+    _rv: v8::ReturnValue,
+) {
+    let id = args.get(0).integer_value(scope).unwrap_or(-1);
+    if id < 0 {
+        return;
+    }
+    let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(args.get(1)) else {
+        return;
+    };
+    let offset = view.byte_offset();
+    let len = view.byte_length();
+    let Some(buffer) = view.buffer(scope) else {
+        return;
+    };
+    let store = buffer.get_backing_store();
+    let mut bytes = vec![0u8; len];
+    for (i, b) in bytes.iter_mut().enumerate() {
+        if let Some(cell) = store.get(offset + i) {
+            *b = cell.get();
+        }
+    }
+    super::net_runtime::write(id as u64, bytes);
+}
+
+/// `__netEnd(id)` -> half-close the connection.
+pub(crate) fn net_end(
+    scope: &mut v8::PinnedRef<v8::HandleScope>,
+    args: v8::FunctionCallbackArguments,
+    _rv: v8::ReturnValue,
+) {
+    let id = args.get(0).integer_value(scope).unwrap_or(-1);
+    if id >= 0 {
+        super::net_runtime::end(id as u64);
+    }
+}
+
+/// `__netDestroy(id)` -> abort the connection.
+pub(crate) fn net_destroy(
+    scope: &mut v8::PinnedRef<v8::HandleScope>,
+    args: v8::FunctionCallbackArguments,
+    _rv: v8::ReturnValue,
+) {
+    let id = args.get(0).integer_value(scope).unwrap_or(-1);
+    if id >= 0 {
+        super::net_runtime::destroy(id as u64);
+    }
+}
+
+/// `__netLookup(name)` -> comma-joined IPv4 dotted quads ("" if none). Blocking;
+/// the shim's `lookup` wraps this in a resolved Promise.
+pub(crate) fn net_lookup(
+    scope: &mut v8::PinnedRef<v8::HandleScope>,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let name = args
+        .get(0)
+        .to_string(scope)
+        .map(|s| s.to_rust_string_lossy(scope))
+        .unwrap_or_default();
+    let joined = super::net_runtime::lookup(&name).join(",");
+    if let Some(s) = v8::String::new(scope, &joined) {
+        rv.set(s.into());
+    }
+}

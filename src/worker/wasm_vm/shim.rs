@@ -73,8 +73,34 @@ pub(crate) const PRELUDE_JS: &str = r#"
     // wrapped in a read-only in-memory BlockDevice over the injected bytes. With
     // a distro, unkernel mounts it read-only under an overlay root and runs its
     // init instead of the base shell.
+    // Guest networking backend (installed only when nano sets __netEnabled, i.e.
+    // the app's egress policy allows something). connect/lookup bridge to the host
+    // functions; socket events arrive via __netDeliver, called from the host each
+    // pump turn. pause/resume/buffered are no-ops for now (backpressure deferred).
+    globalThis.__netConns = {};
+    globalThis.__netDeliver = function(id, kind, payload){
+      const ev = globalThis.__netConns[id];
+      if (!ev) return;
+      if (kind === 'connect') ev.onConnect();
+      else if (kind === 'data') ev.onData(new Uint8Array(payload));
+      else if (kind === 'end') ev.onEnd();
+      else if (kind === 'close') { delete globalThis.__netConns[id]; ev.onClose(payload ? new Error('reset') : null); }
+    };
+    globalThis.__netBackend = {
+      lookup(name){ const s = globalThis.__netLookup(name); return Promise.resolve(s ? s.split(',') : []); },
+      connect(addr, ev){
+        const id = globalThis.__netConnect(addr.host, addr.port);
+        if (id < 0){ Promise.resolve().then(()=>ev.onClose(new Error('refused')));
+          return { write(){}, end(){}, destroy(){}, pause(){}, resume(){}, get buffered(){return 0;} }; }
+        globalThis.__netConns[id] = ev;
+        return { write(d){ globalThis.__netWrite(id, d); }, end(){ globalThis.__netEnd(id); },
+          destroy(){ delete globalThis.__netConns[id]; globalThis.__netDestroy(id); },
+          pause(){}, resume(){}, get buffered(){ return 0; } };
+      },
+    };
     globalThis.__kernelOpts = function(){
       const opts = { kernel: new Uint8Array(globalThis.__wasm) };
+      if (globalThis.__netEnabled) { opts.net = globalThis.__netBackend; }
       if (globalThis.__distro && globalThis.__distro.byteLength > 0) {
         const d = new Uint8Array(globalThis.__distro);
         opts.distro = {

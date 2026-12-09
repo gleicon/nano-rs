@@ -2,7 +2,8 @@
 
 Boot a container rootfs (erofs distro) in a wasm-vm worker and serve it over HTTP.
 Manifests here: `nginx.json` (static server), `gitea.json` (Go app + sqlite),
-`wordpress.json` (php + sqlite; see `wordpress/`).
+`wordpress.json` (php + sqlite; see `wordpress/`), `egress.json` (guest outbound
+networking with a security-group policy).
 
 ![nginx container booting in a wasm-vm worker](../../website/media/wasm-vm-nginx.gif)
 
@@ -121,3 +122,7 @@ fresh capture (it is also auto-dropped on a kernel/distro change).
 - Any arm64 image works: build or fetch the distro, set `command` to its server
   start-up, set `port` to its listen port. Writes outside `/tmp` hit the read-only
   overlay — point data/config dirs at `/tmp` (ephemeral).
+- **Egress is deny-all** until `wasm_vm.network` opens it (security-group model).
+  `egress.json` shows a guest fetching out with `network: { presets: ["dns","web"] }`;
+  without a `network` block the same `wget` fails (`bad address`). See the
+  Networking section of `docs/wasm-vm.md`.
