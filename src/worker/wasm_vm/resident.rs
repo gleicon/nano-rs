@@ -41,6 +41,11 @@ const RESIDENT_FETCH_RETRY_MAX: u32 = 50;
 /// an untrusted guest's oversized response is truncated here to bound host memory.
 const WASM_VM_RESP_BODY_BYTES_MAX: usize = 32 * 1024 * 1024;
 
+/// Upper bound on an encoded snapshot read out of the guest. A snapshot grows with
+/// the guest's `memoryMiB` and resident set; this bounds the host copy for a 2 GiB
+/// guest with headroom. Our own encode is the source, so this is a sanity cap.
+const WASM_VM_SNAPSHOT_BYTES_MAX: usize = 1024 * 1024 * 1024;
+
 /// Cap on the guest console buffer (`__out`) kept in the isolate, in UTF-16 code
 /// units. A resident guest can print to its console indefinitely; without a cap
 /// `__out` grows unbounded for the guest's whole life. Only the most recent
@@ -133,6 +138,34 @@ impl ResidentGuest {
         distro_erofs: Option<&[u8]>,
         config: &WasmVmConfig,
     ) -> Result<Self> {
+        Self::boot_inner(kernel_wasm, bundle_js, server_command, distro_erofs, None, config)
+    }
+
+    /// Boot restoring from a previously-captured snapshot (see [`Self::snapshot`]),
+    /// skipping cold start. The snapshot's kernel fingerprint and distro identity
+    /// must match `kernel_wasm`/`distro_erofs`, or `createKernel` rejects. The
+    /// `server_command` is still written after restore (a no-op if its process is
+    /// already captured), so the caller passes the same command as the original boot.
+    pub fn boot_with_restore(
+        kernel_wasm: &[u8],
+        bundle_js: &str,
+        server_command: &str,
+        distro_erofs: Option<&[u8]>,
+        restore: &[u8],
+        config: &WasmVmConfig,
+    ) -> Result<Self> {
+        crate::assert_precondition!(!restore.is_empty(), "restore snapshot must not be empty");
+        Self::boot_inner(kernel_wasm, bundle_js, server_command, distro_erofs, Some(restore), config)
+    }
+
+    fn boot_inner(
+        kernel_wasm: &[u8],
+        bundle_js: &str,
+        server_command: &str,
+        distro_erofs: Option<&[u8]>,
+        restore: Option<&[u8]>,
+        config: &WasmVmConfig,
+    ) -> Result<Self> {
         crate::assert_precondition!(!kernel_wasm.is_empty(), "resident kernel wasm must not be empty");
         crate::assert_precondition!(!bundle_js.is_empty(), "resident bundle js must not be empty");
         crate::assert_precondition!(!server_command.is_empty(), "resident server command must not be empty");
@@ -165,17 +198,26 @@ impl ResidentGuest {
             // Wall-clock backstop for a guest that wedges inside a pump during boot.
             let _watchdog =
                 crate::data_plane::CpuTimeoutGuard::new(&mut isolate, config.boot_timeout_ms as u32);
-            Self::boot_context(&mut isolate, kernel_wasm, bundle_js, server_command, distro_erofs, config)?
+            Self::boot_context(
+                &mut isolate,
+                kernel_wasm,
+                bundle_js,
+                server_command,
+                distro_erofs,
+                restore,
+                config,
+            )?
         };
         if heap_guard.tripped() {
             return Err(anyhow::anyhow!("resident guest hit the V8 heap limit during boot"));
         }
         let boot_ms = boot_start.elapsed().as_millis();
-        tracing::info!(
-            "resident wasm-vm image ready in {} ms ({})",
-            boot_ms,
-            if distro_erofs.is_some() { "distro" } else { "base shell" }
-        );
+        let how = match (restore.is_some(), distro_erofs.is_some()) {
+            (true, _) => "restored",
+            (false, true) => "distro",
+            (false, false) => "base shell",
+        };
+        tracing::info!("resident wasm-vm image ready in {} ms ({})", boot_ms, how);
 
         let now = Instant::now();
         Ok(Self {
@@ -198,6 +240,7 @@ impl ResidentGuest {
         bundle_js: &str,
         server_command: &str,
         distro_erofs: Option<&[u8]>,
+        restore: Option<&[u8]>,
         config: &WasmVmConfig,
     ) -> Result<v8::Global<v8::Context>> {
         let scope = std::pin::pin!(v8::HandleScope::new(isolate));
@@ -212,6 +255,9 @@ impl ResidentGuest {
             super::inject_kernel_wasm(&mut cs, context, kernel_wasm);
             if let Some(distro) = distro_erofs {
                 super::inject_array_buffer(&mut cs, context, "__distro", distro);
+            }
+            if let Some(snapshot) = restore {
+                super::inject_array_buffer(&mut cs, context, "__restore", snapshot);
             }
             super::run_script(&mut cs, "prelude", shim::PRELUDE_JS).context("install tab host shim")?;
             super::load_bundle(&mut cs, bundle_js)?;
@@ -412,6 +458,48 @@ impl ResidentGuest {
         );
     }
 
+    /// Park the guest and encode a snapshot of it, returning the encoded bytes to
+    /// persist. `snapshot({stop:true})` STOPS the guest, so this consumes it: the
+    /// caller drops the `ResidentGuest` afterward and later restores with
+    /// [`Self::boot_with_restore`]. The snapshot is the guest memory (plus a few
+    /// host values); an idle base shell is tens of MiB. Driven under the boot
+    /// watchdog, since encoding a large guest can take a moment.
+    pub fn snapshot(&mut self) -> Result<Vec<u8>> {
+        let budget_ms = self.boot_timeout_ms;
+        let _watchdog = crate::data_plane::CpuTimeoutGuard::new(&mut self.isolate, budget_ms as u32);
+        let scope = std::pin::pin!(v8::HandleScope::new(&mut self.isolate));
+        let mut scope = scope.init();
+        let context = v8::Local::new(&scope, &self.context);
+        let mut cs = v8::ContextScope::new(&mut scope, context);
+        super::run_script(
+            &mut cs,
+            "snapshot",
+            r#"
+            globalThis.__snapDone = false; globalThis.__snapErr = ''; globalThis.__snap = new Uint8Array(0);
+            (async () => {
+              try { globalThis.__snap = globalThis.encodeSnapshot(await globalThis.__vm.snapshot({ stop: true })); }
+              catch (e) { globalThis.__snapErr = String((e && e.stack) || e); }
+              globalThis.__snapDone = true;
+            })();
+            'snapshot-kicked'
+        "#,
+        )
+        .context("kick resident snapshot")?;
+        let platform = v8::V8::get_current_platform();
+        let deadline = Instant::now() + Duration::from_millis(budget_ms);
+        let done = super::drive_event_loop_until(&mut cs, &platform, deadline, budget_ms, "__snapDone");
+        if !done {
+            return Err(anyhow!("snapshot did not complete in {} ms", budget_ms));
+        }
+        let err = super::read_global_string(&mut cs, "__snapErr");
+        if !err.is_empty() {
+            return Err(anyhow!("snapshot failed: {err}"));
+        }
+        let bytes = read_global_bytes_unbounded(&mut cs, context, "__snap");
+        crate::assert_postcondition!(!bytes.is_empty(), "snapshot produced no bytes");
+        Ok(bytes)
+    }
+
     /// Ask the guest to power off and pump briefly so it can act on it. Best
     /// effort: a wedged guest is still dropped when this `ResidentGuest` is.
     pub fn poweroff(&mut self, pump_ms: u64) {
@@ -509,6 +597,43 @@ fn read_global_bytes(
     // Truncate an oversized guest body before allocating: `byte_length` is
     // guest-controlled, so cap both the loop bound and the pre-allocation.
     let len = array.byte_length().min(WASM_VM_RESP_BODY_BYTES_MAX);
+    let offset = array.byte_offset();
+    let Some(buffer) = array.buffer(&nested) else {
+        return Vec::new();
+    };
+    let store = buffer.get_backing_store();
+    let mut out = Vec::with_capacity(len);
+    for i in 0..len {
+        match store.get(offset + i) {
+            Some(cell) => out.push(cell.get()),
+            None => break,
+        }
+    }
+    out
+}
+
+/// Read a global `Uint8Array` as raw bytes with the larger snapshot cap. The
+/// source is our own `encodeSnapshot`, not untrusted guest output, so the cap is a
+/// sanity bound rather than a defense; otherwise identical to `read_global_bytes`.
+fn read_global_bytes_unbounded(
+    cs: &mut v8::ContextScope<'_, '_, v8::HandleScope<'_, v8::Context>>,
+    context: v8::Local<v8::Context>,
+    name: &str,
+) -> Vec<u8> {
+    let nested = std::pin::pin!(v8::HandleScope::new(&mut *cs));
+    let nested = nested.init();
+    let global = context.global(&nested);
+    let Some(key) = v8::String::new(&nested, name) else {
+        return Vec::new();
+    };
+    let Some(value) = global.get(&nested, key.into()) else {
+        return Vec::new();
+    };
+    let array: v8::Local<v8::Uint8Array> = match value.try_into() {
+        Ok(a) => a,
+        Err(_) => return Vec::new(),
+    };
+    let len = array.byte_length().min(WASM_VM_SNAPSHOT_BYTES_MAX);
     let offset = array.byte_offset();
     let Some(buffer) = array.buffer(&nested) else {
         return Vec::new();

@@ -79,5 +79,11 @@ globalThis.Headers = HeadersP;
 globalThis.Response = ResponseP;
 globalThis.Request = RequestP;
 
-import { createKernel } from "./dist/web.mjs";
+import { createKernel, encodeSnapshot, decodeSnapshot, checkSupport } from "./dist/web.mjs";
 globalThis.createKernel = createKernel;
+// Snapshot/restore (unkernel >= 0.3.0-261208): the host persists an encoded
+// snapshot and restores it on a later boot to skip cold start. checkSupport
+// gates JSPI before boot.
+globalThis.encodeSnapshot = encodeSnapshot;
+globalThis.decodeSnapshot = decodeSnapshot;
+globalThis.checkSupport = checkSupport;

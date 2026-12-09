@@ -83,6 +83,12 @@ pub(crate) const PRELUDE_JS: &str = r#"
           write(){ throw new Error('read-only distro disk'); },
         };
       }
+      // Restore from a host-supplied snapshot (skips cold boot). The snapshot's
+      // kernel fingerprint and distro identity must match the opts above, or
+      // createKernel rejects — the host only sets __restore for the same image.
+      if (globalThis.__restore && globalThis.__restore.byteLength > 0) {
+        opts.restore = globalThis.decodeSnapshot(new Uint8Array(globalThis.__restore));
+      }
       return opts;
     };
     'prelude-ok'

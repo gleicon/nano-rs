@@ -136,6 +136,51 @@ fn server_resident_fetch_and_multivalue_set_cookie() {
     guest.poweroff(200);
 }
 
+/// Snapshot a warmed resident guest, restore it into a fresh isolate, and prove
+/// the restored guest still serves — without re-running the server command. Boots
+/// the base shell (no distro), so it needs only the wasm + bundle env vars.
+/// Requires unkernel >= 0.3.0-261208 (snapshot API surfaced in the bundle entry).
+#[test]
+fn server_snapshot_restore_roundtrip() {
+    let Some((wasm, bundle)) = image_paths() else {
+        eprintln!("SKIP server_snapshot_restore_roundtrip: set NANO_WASM_VM_KERNEL + NANO_WASM_VM_BUNDLE");
+        return;
+    };
+    let body = "snap-restore-ok";
+    let server_command = format!(
+        "BODY='{body}'; while true; do printf \"HTTP/1.1 200 OK\\r\\nContent-Length: ${{#BODY}}\\r\\nConnection: close\\r\\n\\r\\n$BODY\" | nc -l -p 8080; done &",
+    );
+    let config = WasmVmConfig {
+        command: server_command.clone(),
+        ..live_config()
+    };
+
+    // Boot and warm: one fetch proves the server is up and in the guest's memory.
+    let mut guest =
+        ResidentGuest::boot(&wasm, &bundle, &server_command, None, &config).expect("resident boot");
+    let warm = guest.fetch("GET", "http://localhost:8080/", &[], None);
+    assert_eq!(warm.status, 200, "pre-snapshot fetch failed: err={:?}", warm.error);
+
+    // Snapshot (stops the guest) and drop it.
+    let snap = guest.snapshot().expect("snapshot");
+    assert!(!snap.is_empty(), "snapshot is empty");
+    eprintln!("snapshot encoded size: {} bytes", snap.len());
+    drop(guest);
+
+    // Restore into a fresh isolate. `true` as the command: the server is already
+    // captured in the snapshot, so restore alone must bring it back.
+    let restore_start = std::time::Instant::now();
+    let mut restored = ResidentGuest::boot_with_restore(&wasm, &bundle, "true", None, &snap, &config)
+        .expect("restore boot");
+    let restore_ms = restore_start.elapsed().as_millis();
+    eprintln!("restore boot: {restore_ms} ms");
+
+    let after = restored.fetch("GET", "http://localhost:8080/", &[], None);
+    assert_eq!(after.status, 200, "post-restore fetch failed: err={:?}", after.error);
+    assert_eq!(String::from_utf8_lossy(&after.body), body, "restored body mismatch");
+    restored.poweroff(200);
+}
+
 /// Boot a real distro (OCI/container rootfs as erofs) on a resident guest and
 /// serve HTTP from inside it. Opt-in via NANO_WASM_VM_DISTRO in addition to the wasm
 /// + bundle; skips otherwise. Proves the bytes-backed BlockDevice distro path.
