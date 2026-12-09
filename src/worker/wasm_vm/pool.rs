@@ -97,10 +97,10 @@ impl WasmVmPool {
         image: WasmVmImage,
         heap_limit_bytes: usize,
     ) -> Self {
-        crate::assert_precondition!(worker_count > 0, "tab pool worker_count must be >= 1");
+        crate::assert_precondition!(worker_count > 0, "wasm-vm pool worker_count must be >= 1");
         crate::assert_precondition!(
             !image.kernel_wasm.is_empty(),
-            "tab image kernel wasm must not be empty"
+            "wasm-vm image kernel wasm must not be empty"
         );
         crate::assert_precondition!(
             heap_limit_bytes >= WASM_VM_HEAP_LIMIT_BYTES_MIN,
@@ -152,7 +152,7 @@ impl WasmVmPool {
 
         crate::assert_postcondition!(
             senders.len() == worker_count as usize,
-            "tab pool must have one sender per worker"
+            "wasm-vm pool must have one sender per worker"
         );
         info!(
             "WasmVmPool for {} created with {} workers (mode={:?})",
@@ -195,7 +195,7 @@ fn exec_worker_loop(
     rx: Receiver<HandlerTask>,
     stats: Arc<WasmVmStats>,
 ) {
-    info!("TabWorker {} (exec) starting for {}", id, hostname);
+    info!("WasmVmWorker {} (exec) starting for {}", id, hostname);
     // Bounded by channel closure (shutdown drops the sender), so this terminates.
     while let Ok(task) = rx.recv() {
         stats.requests.fetch_add(1, Ordering::Relaxed);
@@ -213,18 +213,18 @@ fn exec_worker_loop(
             Ok(outcome) => {
                 // Detail is logged, not returned: the guest is untrusted and its
                 // error text could leak internals to the client.
-                error!("TabWorker {}: guest did not exit cleanly: {}", id, outcome.error);
+                error!("WasmVmWorker {}: guest did not exit cleanly: {}", id, outcome.error);
                 NanoResponse::with_status(500).with_body("Internal Server Error")
             }
             Err(e) => {
-                error!("TabWorker {}: boot failed: {}", id, e);
+                error!("WasmVmWorker {}: boot failed: {}", id, e);
                 NanoResponse::with_status(500).with_body("Internal Server Error")
             }
         };
         // Receiver gone (client hung up) is the only failure here and is benign.
         let _ = task.response_tx.send(Ok(response));
     }
-    info!("TabWorker {} (exec) for {} exiting", id, hostname);
+    info!("WasmVmWorker {} (exec) for {} exiting", id, hostname);
 }
 
 /// Server-mode loop: keep one resident guest, serving each request as a
@@ -247,9 +247,16 @@ fn server_worker_loop(
     hub: Arc<ConsoleHub>,
     stats: Arc<WasmVmStats>,
 ) {
-    info!("TabWorker {} (server) starting for {}", id, hostname);
+    info!("WasmVmWorker {} (server) starting for {}", id, hostname);
     let lifetime = image.lifetime.clone();
     let idle_tick_ms = image.idle_tick_ms;
+    // Worker 0 captures a snapshot after the first request when a snapshot_path is
+    // configured but absent (one writer, warm guest). Other workers only restore.
+    let mut snapshot_pending = id == 0
+        && image
+            .snapshot_path
+            .as_ref()
+            .is_some_and(|p| !p.exists());
     let mut guest: Option<ResidentGuest> = None;
     if image.eager_boot {
         guest = boot_resident(id, &image, heap_limit_bytes, &stats);
@@ -258,6 +265,11 @@ fn server_worker_loop(
         match next_task(&rx, hub.is_attached(), idle_tick_ms) {
             TaskPoll::Task(task) => {
                 serve_request(id, &image, heap_limit_bytes, &lifetime, &stats, &mut guest, task);
+                if snapshot_pending {
+                    if let (Some(path), Some(g)) = (image.snapshot_path.as_ref(), guest.as_mut()) {
+                        capture_snapshot(id, path, g, &mut snapshot_pending);
+                    }
+                }
                 drive_console(&hub, guest.as_mut());
             }
             TaskPoll::Tick => {
@@ -271,7 +283,7 @@ fn server_worker_loop(
     if let Some(mut g) = guest.take() {
         g.poweroff(WASM_VM_POWEROFF_PUMP_MS);
     }
-    info!("TabWorker {} (server) for {} exiting", id, hostname);
+    info!("WasmVmWorker {} (server) for {} exiting", id, hostname);
 }
 
 /// Serve one request: recycle an expired guest, (re)boot if needed, run the
@@ -315,7 +327,7 @@ fn reap_if_expired(
 ) {
     let expired = guest.as_ref().is_some_and(|g| g.is_expired(lifetime));
     if expired {
-        info!("TabWorker {}: recycling resident guest (lifetime bound hit)", id);
+        info!("WasmVmWorker {}: recycling resident guest (lifetime bound hit)", id);
         if let Some(g) = guest.as_mut() {
             g.poweroff(WASM_VM_POWEROFF_PUMP_MS);
         }
@@ -377,7 +389,7 @@ fn idle_tick(
         // Drop a poisoned guest without powering off: its isolate was terminated
         // (watchdog/heap), so pumping it again is unsafe — mirror the request path,
         // which drops an unhealthy guest. The next request boots a fresh one.
-        info!("TabWorker {}: recycling resident guest poisoned during idle tick", id);
+        info!("WasmVmWorker {}: recycling resident guest poisoned during idle tick", id);
         *guest = None;
         stats.reaps.fetch_add(1, Ordering::Relaxed);
     }
@@ -415,15 +427,71 @@ fn boot_resident(
         ..WasmVmConfig::default()
     };
     let distro = image.distro_erofs.as_deref().map(|a| a.as_slice());
+
+    // Restore from a snapshot if one exists for this image. The captured guest
+    // already ran the server command, so restore re-writes a no-op (`true`). A
+    // stale snapshot (kernel/distro changed) is rejected by createKernel; remove
+    // it and fall through to a cold boot so the next run captures a fresh one.
+    if let Some(path) = image.snapshot_path.as_ref() {
+        match std::fs::read(path) {
+            Ok(bytes) if !bytes.is_empty() => {
+                match ResidentGuest::boot_with_restore(
+                    &image.kernel_wasm,
+                    &image.bundle_js,
+                    "true",
+                    distro,
+                    &bytes,
+                    &config,
+                ) {
+                    Ok(g) => {
+                        stats.boots.fetch_add(1, Ordering::Relaxed);
+                        info!("WasmVmWorker {}: resident guest restored from snapshot ({} bytes)", id, bytes.len());
+                        return Some(g);
+                    }
+                    Err(e) => {
+                        warn!("WasmVmWorker {}: snapshot restore failed ({}); removing stale snapshot, cold booting", id, e);
+                        let _ = std::fs::remove_file(path);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     match ResidentGuest::boot(&image.kernel_wasm, &image.bundle_js, &image.command, distro, &config) {
         Ok(g) => {
             stats.boots.fetch_add(1, Ordering::Relaxed);
-            info!("TabWorker {}: resident guest booted", id);
+            info!("WasmVmWorker {}: resident guest booted", id);
             Some(g)
         }
         Err(e) => {
-            error!("TabWorker {}: resident boot failed: {}", id, e);
+            error!("WasmVmWorker {}: resident boot failed: {}", id, e);
             None
+        }
+    }
+}
+
+/// Capture a snapshot of the warm resident guest and write it to `snapshot_path`
+/// (atomically, via a temp file + rename), so later boots restore instead of cold
+/// starting. Called once, after the first served request, on worker 0 only (one
+/// writer). The guest keeps running (`snapshot(false)`), so serving is unaffected.
+/// `pending` is cleared whether the capture succeeds or fails, so it never retries.
+fn capture_snapshot(id: u32, path: &std::path::Path, guest: &mut ResidentGuest, pending: &mut bool) {
+    *pending = false;
+    let bytes = match guest.snapshot(false) {
+        Ok(b) => b,
+        Err(e) => {
+            warn!("WasmVmWorker {}: snapshot capture failed: {}", id, e);
+            return;
+        }
+    };
+    let tmp = path.with_extension("snap.tmp");
+    let wrote = std::fs::write(&tmp, &bytes).and_then(|_| std::fs::rename(&tmp, path));
+    match wrote {
+        Ok(()) => info!("WasmVmWorker {}: wrote snapshot ({} bytes) to {}", id, bytes.len(), path.display()),
+        Err(e) => {
+            warn!("WasmVmWorker {}: writing snapshot to {} failed: {}", id, path.display(), e);
+            let _ = std::fs::remove_file(&tmp);
         }
     }
 }
@@ -473,11 +541,11 @@ fn serve_one(
 /// (deadline hit, possibly mid-response) is 504 — never a partial 2xx body.
 fn map_outcome(outcome: WasmVmRequestOutcome) -> NanoResponse {
     if !outcome.completed {
-        warn!("tab server request did not complete in time: {}", outcome.error);
+        warn!("wasm-vm server request did not complete in time: {}", outcome.error);
         return NanoResponse::with_status(504).with_body("Gateway Timeout");
     }
     if outcome.status == 0 {
-        warn!("tab server request did not connect: {}", outcome.error);
+        warn!("wasm-vm server request did not connect: {}", outcome.error);
         return NanoResponse::with_status(502).with_body("Bad Gateway");
     }
     let mut response = NanoResponse::with_status(outcome.status).with_body_bytes(outcome.body);
@@ -516,7 +584,7 @@ impl crate::worker::r#trait::WorkerPool for WasmVmPool {
     fn dispatch(&self, task: HandlerTask) -> Result<()> {
         use std::sync::mpsc::TrySendError;
         let worker_total = self.senders.len();
-        crate::assert_precondition!(worker_total > 0, "tab pool has no workers to dispatch to");
+        crate::assert_precondition!(worker_total > 0, "wasm-vm pool has no workers to dispatch to");
         // Round-robin start, then probe the remaining workers: a full (or gone)
         // queue on one worker should not reject the request while another worker
         // is idle. Reject only when every worker is busy or disconnected.
@@ -530,7 +598,7 @@ impl crate::worker::r#trait::WorkerPool for WasmVmPool {
                 Err(TrySendError::Disconnected(returned)) => task = returned,
             }
         }
-        Err(anyhow!("tab pool: all {worker_total} worker(s) busy"))
+        Err(anyhow!("wasm-vm pool: all {worker_total} worker(s) busy"))
     }
 
     fn shutdown(mut self) -> Result<()> {

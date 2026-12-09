@@ -3,6 +3,16 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.12.0] - 2026-12-08
+
+### Added
+
+- **wasm-vm snapshot restore (`wasm_vm.snapshot_path`, server mode).** Restore a resident guest from a snapshot file instead of cold-booting. When the file is absent, worker 0 captures a snapshot after the first served request (the guest keeps serving — `vm.snapshot({stop:false})`) and writes it atomically; later boots restore and log `ready in <N> ms (restored)`. A snapshot is tied to the kernel build and distro image; a mismatch (post-upgrade) is rejected, the stale file is removed, and the guest cold-boots and recaptures. The win scales with cold-start cost — large for a slow binder, negligible for one that binds instantly. Needs unkernel >= v0.3.0-261208; the loader bundle now surfaces `encodeSnapshot`/`decodeSnapshot`/`checkSupport`. `examples/wasm-vm/gitea.json` sets a `snapshot_path`.
+
+### Changed
+
+- **Log/diagnostic strings renamed `tab` → `wasm-vm`.** Worker log lines (`WasmVmWorker <id>`), dispatch/console/boot messages, and the `server.rs`/`router.rs` strings no longer use the old "tab" spike name. Behavior unchanged.
+
 ## [2.11.0] - 2026-12-08
 
 ### Added

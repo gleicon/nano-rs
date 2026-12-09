@@ -49,7 +49,7 @@ fn build_wasm_vm_route(
         .context("tab app has no `tab` manifest")?;
     let image = manifest
         .load_image(None)
-        .with_context(|| format!("loading tab image for '{}'", app.hostname))?;
+        .with_context(|| format!("loading wasm-vm image for '{}'", app.hostname))?;
 
     // Respect the app's configured memory, floored at the tab minimum.
     let heap_limit_bytes =
@@ -100,7 +100,7 @@ fn spawn_console_control(
     let socket_path = default_control_socket();
     let registry = Arc::new(registry);
     tracing::info!(
-        "tab console enabled for {} app(s); control socket at {}",
+        "wasm-vm console enabled for {} app(s); control socket at {}",
         registry.len(),
         socket_path.display()
     );
@@ -707,10 +707,10 @@ pub async fn start_server_with_config(
             match build_wasm_vm_route(app, &mut wasm_vm_pools) {
                 Ok(target) => {
                     router.register(app.hostname.clone(), target);
-                    tracing::info!("Registered tab app '{}'", app.hostname);
+                    tracing::info!("Registered wasm-vm app '{}'", app.hostname);
                 }
                 Err(e) => {
-                    tracing::error!("Failed to set up tab app '{}': {:#}", app.hostname, e);
+                    tracing::error!("Failed to set up wasm-vm app '{}': {:#}", app.hostname, e);
                 }
             }
             continue;

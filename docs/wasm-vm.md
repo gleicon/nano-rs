@@ -125,7 +125,8 @@ container runtime.
       "console_enabled": true,
       "console_allow_write": true,
       "eager_boot": true,
-      "idle_tick_ms": 250
+      "idle_tick_ms": 250,
+      "snapshot_path": "/var/lib/nano/app.snap"
     },
     "limits": { "memory_mb": 512, "workers": 1, "timeout_secs": 60 }
   }],
@@ -149,6 +150,15 @@ Notes:
   timer/`sleep`-driven jobs need far more contiguous pump than the cap allows and
   are not reliably advanced — treat the small-budget tick as "keep warm", not
   "run cron". Raising the budget trades idle CPU for more guest progress.
+- `snapshot_path` (server mode) restores the guest from a snapshot file instead of
+  cold-booting. When the file is absent, worker 0 captures a snapshot after the
+  first served request (the guest keeps serving) and writes it there; later boots
+  restore from it and log `ready in <N> ms (restored)`. The snapshot is tied to the
+  kernel build and distro image — a mismatch (after an upgrade) is rejected, the
+  stale file is removed, and the guest cold-boots, capturing a fresh one. The file
+  is the guest's memory (tens to hundreds of MiB); needs unkernel >= v0.3.0-261208.
+  The win scales with cold-start cost: large for a slow binder (a migrating app),
+  negligible for one that binds instantly (nginx).
 - `/` inside a distro is a read-only overlay — write to `/tmp`.
 
 Run with `nano-rs run --config app.json`; reach it at the `server.port`

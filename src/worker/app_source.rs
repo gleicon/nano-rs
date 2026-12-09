@@ -55,6 +55,10 @@ pub struct WasmVmImage {
     /// bound it advances runnable guest work but not reliably guest timer/`sleep`
     /// jobs ("keep warm", not a cron scheduler).
     pub idle_tick_ms: Option<u64>,
+    /// When `Some`, the snapshot file for restore-on-boot (`Server` mode): restore
+    /// from it if present, else worker 0 captures one after the first request. See
+    /// `config::WasmVmManifest::snapshot_path`.
+    pub snapshot_path: Option<std::path::PathBuf>,
 }
 
 impl std::fmt::Debug for WasmVmImage {
@@ -64,6 +68,7 @@ impl std::fmt::Debug for WasmVmImage {
             .field("kernel_wasm_bytes", &self.kernel_wasm.len())
             .field("bundle_js_bytes", &self.bundle_js.len())
             .field("command", &self.command)
+            .field("snapshot_path", &self.snapshot_path)
             .finish()
     }
 }

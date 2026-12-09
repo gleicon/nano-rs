@@ -178,7 +178,7 @@ impl ResidentGuest {
         );
 
         if !crate::v8::is_initialized() {
-            crate::v8::initialize_platform().context("V8 platform init for resident tab")?;
+            crate::v8::initialize_platform().context("V8 platform init for resident wasm-vm")?;
         }
         super::host::reset_timers();
 
@@ -262,7 +262,7 @@ impl ResidentGuest {
             super::run_script(&mut cs, "prelude", shim::PRELUDE_JS).context("install tab host shim")?;
             super::load_bundle(&mut cs, bundle_js)?;
             super::run_script(&mut cs, "resident-boot", &build_resident_boot(server_command))
-                .context("kick resident tab boot")?;
+                .context("kick resident wasm-vm boot")?;
 
             let platform = v8::V8::get_current_platform();
             let deadline = Instant::now() + Duration::from_millis(config.boot_timeout_ms);
@@ -458,33 +458,32 @@ impl ResidentGuest {
         );
     }
 
-    /// Park the guest and encode a snapshot of it, returning the encoded bytes to
-    /// persist. `snapshot({stop:true})` STOPS the guest, so this consumes it: the
-    /// caller drops the `ResidentGuest` afterward and later restores with
-    /// [`Self::boot_with_restore`]. The snapshot is the guest memory (plus a few
-    /// host values); an idle base shell is tens of MiB. Driven under the boot
-    /// watchdog, since encoding a large guest can take a moment.
-    pub fn snapshot(&mut self) -> Result<Vec<u8>> {
+    /// Encode a snapshot of the guest, returning the bytes to persist and restore
+    /// later with [`Self::boot_with_restore`]. With `stop` the guest is stopped
+    /// after the copy (the caller then drops it); without `stop` the copy is taken
+    /// and the guest runs on, so a resident server keeps serving. The snapshot is
+    /// the guest memory (plus a few host values); an idle base shell is tens of
+    /// MiB. Driven under the boot watchdog, since encoding a large guest can take a
+    /// moment.
+    pub fn snapshot(&mut self, stop: bool) -> Result<Vec<u8>> {
         let budget_ms = self.boot_timeout_ms;
         let _watchdog = crate::data_plane::CpuTimeoutGuard::new(&mut self.isolate, budget_ms as u32);
         let scope = std::pin::pin!(v8::HandleScope::new(&mut self.isolate));
         let mut scope = scope.init();
         let context = v8::Local::new(&scope, &self.context);
         let mut cs = v8::ContextScope::new(&mut scope, context);
-        super::run_script(
-            &mut cs,
-            "snapshot",
+        let script = format!(
             r#"
             globalThis.__snapDone = false; globalThis.__snapErr = ''; globalThis.__snap = new Uint8Array(0);
-            (async () => {
-              try { globalThis.__snap = globalThis.encodeSnapshot(await globalThis.__vm.snapshot({ stop: true })); }
-              catch (e) { globalThis.__snapErr = String((e && e.stack) || e); }
+            (async () => {{
+              try {{ globalThis.__snap = globalThis.encodeSnapshot(await globalThis.__vm.snapshot({{ stop: {stop} }})); }}
+              catch (e) {{ globalThis.__snapErr = String((e && e.stack) || e); }}
               globalThis.__snapDone = true;
-            })();
+            }})();
             'snapshot-kicked'
-        "#,
-        )
-        .context("kick resident snapshot")?;
+        "#
+        );
+        super::run_script(&mut cs, "snapshot", &script).context("kick resident snapshot")?;
         let platform = v8::V8::get_current_platform();
         let deadline = Instant::now() + Duration::from_millis(budget_ms);
         let done = super::drive_event_loop_until(&mut cs, &platform, deadline, budget_ms, "__snapDone");

@@ -162,7 +162,7 @@ fn server_snapshot_restore_roundtrip() {
     assert_eq!(warm.status, 200, "pre-snapshot fetch failed: err={:?}", warm.error);
 
     // Snapshot (stops the guest) and drop it.
-    let snap = guest.snapshot().expect("snapshot");
+    let snap = guest.snapshot(true).expect("snapshot");
     assert!(!snap.is_empty(), "snapshot is empty");
     eprintln!("snapshot encoded size: {} bytes", snap.len());
     drop(guest);

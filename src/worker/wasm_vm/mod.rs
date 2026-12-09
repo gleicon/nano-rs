@@ -192,7 +192,7 @@ pub fn run_wasm_vm_fetch(
     distro_erofs: Option<&[u8]>,
     config: &WasmVmConfig,
 ) -> Result<WasmVmFetchOutcome> {
-    crate::assert_precondition!(!server_command.is_empty(), "tab server command must not be empty");
+    crate::assert_precondition!(!server_command.is_empty(), "wasm-vm server command must not be empty");
     crate::assert_precondition!(!url.is_empty(), "tab fetch url must not be empty");
     let boot_js = build_fetch_boot(server_command, url);
     run_boot(kernel_wasm, bundle_js, &boot_js, distro_erofs, config, Some(wasm_vm_runtime_options()), |completed, cs| WasmVmFetchOutcome {
@@ -218,8 +218,8 @@ fn run_boot<T>(
 ) -> Result<T> {
     crate::assert_precondition!(!kernel_wasm.is_empty(), "tab kernel wasm must not be empty");
     crate::assert_precondition!(!bundle_js.is_empty(), "tab bundle js must not be empty");
-    crate::assert_precondition!(!boot_js.is_empty(), "tab boot script must not be empty");
-    crate::assert_precondition!(config.boot_timeout_ms > 0, "tab boot timeout must be positive");
+    crate::assert_precondition!(!boot_js.is_empty(), "wasm-vm boot script must not be empty");
+    crate::assert_precondition!(config.boot_timeout_ms > 0, "wasm-vm boot timeout must be positive");
     crate::assert_precondition!(
         config.heap_limit_bytes >= WASM_VM_HEAP_LIMIT_BYTES_MIN,
         "tab heap limit {} is below the {}-byte floor",
@@ -268,7 +268,7 @@ fn run_boot<T>(
     }
     run_script(&mut cs, "prelude", shim::PRELUDE_JS).context("install tab host shim")?;
     load_bundle(&mut cs, bundle_js)?;
-    run_script(&mut cs, "boot", boot_js).context("kick tab boot")?;
+    run_script(&mut cs, "boot", boot_js).context("kick wasm-vm boot")?;
 
     let platform = v8::V8::get_current_platform();
     let boot_start = Instant::now();

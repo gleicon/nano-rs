@@ -14,7 +14,8 @@
         "max_lifetime_secs": 3600,
         "eager_boot": true,
         "console_enabled": true,
-        "console_allow_write": true
+        "console_allow_write": true,
+        "snapshot_path": "REPLACE/gitea.snap"
       },
       "limits": { "memory_mb": 2048, "workers": 1, "timeout_secs": 300 }
     }

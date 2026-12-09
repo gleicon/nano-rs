@@ -196,7 +196,7 @@ impl RouteTarget {
                 unreachable!("JS handlers must be dispatched via the worker pool, not handle()")
             }
             HandlerType::WasmVm { .. } => {
-                unreachable!("Tab handlers must be dispatched via WasmVmPool, not handle()")
+                unreachable!("wasm-vm handlers must be dispatched via WasmVmPool, not handle()")
             }
             HandlerType::StaticResponse(response) => {
                 if response.is_empty() {
@@ -677,8 +677,8 @@ async fn dispatch_to_wasm_vm_pool(
     let pool = match state.wasm_vm_pools.get(hostname) {
         Some(pool) => pool.clone(),
         None => {
-            tracing::error!("No tab pool registered for host: {}", hostname);
-            return NanoResponse::with_status(500).with_body("no tab pool for host");
+            tracing::error!("No wasm-vm pool registered for host: {}", hostname);
+            return NanoResponse::with_status(500).with_body("no wasm-vm pool for host");
         }
     };
 
@@ -697,25 +697,25 @@ async fn dispatch_to_wasm_vm_pool(
 
     // dispatch() is non-blocking (it hands the task to a worker thread's channel).
     if let Err(e) = pool.dispatch(task) {
-        tracing::warn!("Tab dispatch failed for {}: {}", hostname, e);
+        tracing::warn!("wasm-vm dispatch failed for {}: {}", hostname, e);
         return NanoResponse::with_status(503)
             .with_header("Retry-After", "1")
-            .with_body("Service Unavailable - tab pool busy");
+            .with_body("Service Unavailable - wasm-vm pool busy");
     }
 
     let timeout = std::time::Duration::from_secs(state.get_request_timeout_secs(hostname) as u64);
     match tokio::time::timeout(timeout, rx).await {
         Ok(Ok(Ok(response))) => response,
         Ok(Ok(Err(e))) => {
-            tracing::error!("Tab handler error for {}: {}", hostname, e);
+            tracing::error!("wasm-vm handler error for {}: {}", hostname, e);
             NanoResponse::with_status(500).with_body("Internal Server Error")
         }
         Ok(Err(_)) => {
-            tracing::error!("Tab response channel closed for {}", hostname);
+            tracing::error!("wasm-vm response channel closed for {}", hostname);
             NanoResponse::with_status(500).with_body("Internal Server Error")
         }
         Err(_elapsed) => {
-            tracing::warn!("Tab request timed out for {}", hostname);
+            tracing::warn!("wasm-vm request timed out for {}", hostname);
             NanoResponse::with_status(408).with_body("Request Timeout")
         }
     }

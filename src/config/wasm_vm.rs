@@ -60,6 +60,14 @@ pub struct WasmVmManifest {
     /// pump than the cap allows) — a "keep warm", not a cron scheduler.
     #[serde(default)]
     pub idle_tick_ms: Option<u64>,
+    /// Snapshot file for restore-on-boot (`server` mode). When set and the file
+    /// exists, the guest restores from it (skipping cold start); when set and the
+    /// file is absent, worker 0 captures a snapshot after the first served request
+    /// and writes it here, so later boots restore. A snapshot is tied to the kernel
+    /// build and distro image — on a mismatch the restore is rejected, the stale
+    /// file is removed, and the guest cold-boots (self-healing across upgrades).
+    #[serde(default)]
+    pub snapshot_path: Option<String>,
 }
 
 /// Default guest HTTP server port for a `server`-mode tab.
@@ -98,6 +106,13 @@ impl WasmVmManifest {
             if distro.contains("..") {
                 errors.add(format!(
                     "wasm_vm.distro path '{distro}' contains '..' which is not allowed for security"
+                ));
+            }
+        }
+        if let Some(snapshot) = &self.snapshot_path {
+            if snapshot.contains("..") {
+                errors.add(format!(
+                    "wasm_vm.snapshot_path '{snapshot}' contains '..' which is not allowed for security"
                 ));
             }
         }
@@ -182,6 +197,7 @@ impl WasmVmManifest {
             eager_boot: self.eager_boot,
             // Normalize the "disabled" spellings (unset / 0) to None.
             idle_tick_ms: self.idle_tick_ms.filter(|&ms| ms != 0),
+            snapshot_path: self.snapshot_path.as_ref().map(std::path::PathBuf::from),
         })
     }
 }

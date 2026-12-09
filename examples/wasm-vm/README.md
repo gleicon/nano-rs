@@ -95,6 +95,11 @@ Two gitea-specific points, handled in `gitea.json`'s `command`:
 - gitea's `GITEA_CUSTOM` defaults to `/data`, which is on the read-only overlay;
   point it and the sqlite path at `/tmp` (writable tmpfs, ephemeral).
 
+`gitea.json` sets `snapshot_path` (replace the `REPLACE/` path). The first run
+cold-boots, serves, and writes a snapshot there; later runs restore from it and
+log `ready in <N> ms (restored)`, skipping gitea's startup. Delete the file to
+force a fresh capture (it is also auto-dropped on a kernel/distro change).
+
 ## Notes
 
 - `command` starts the image's workload (nginx's entrypoint here); `port` is the
