@@ -56,6 +56,10 @@ apps write to `/tmp` (or a tmpfs mounted over a path in the manifest `command`).
    scripts/build-distro-erofs.sh nginx:alpine nginx ./out/nginx.erofs
    ```
 
+   `wasm_vm.distro` also accepts an `http(s)://` URL — serve the erofs from static
+   hosting or S3 and nano downloads it at startup (held in memory). Self-hosted;
+   no third-party service required.
+
 4. Edit `nginx.json`: replace the three `REPLACE/...` paths with the absolute
    paths to `unkernel-up.wasm`, `./out/unkernel.bundle.fetch.js`, and
    `./out/nginx.erofs`.

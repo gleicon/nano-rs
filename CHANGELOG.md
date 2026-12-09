@@ -3,6 +3,12 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.14.0] - 2026-12-09
+
+### Added
+
+- **`wasm_vm.distro` accepts an `http(s)://` URL.** nano downloads the erofs once at startup (host-side, bounded 2 GiB, 5-minute timeout) and boots it, so you can serve your own distro from static hosting or S3 and point many deployments at one URL — self-hosted, no third-party service. A local path still works. The wasm-vm isolate has no outbound network, so the fetch is done by nano, not the SDK. The URL is trusted operator config (same tier as a local path); hosts are not allowlisted, so operators exposing app configs to untrusted parties must allowlist distro hosts upstream.
+
 ## [2.13.0] - 2026-12-08
 
 ### Added

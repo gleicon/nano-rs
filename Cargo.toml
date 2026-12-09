@@ -1,6 +1,6 @@
 [package]
 name = "nano-rs"
-version = "2.13.0"
+version = "2.14.0"
 edition = "2021"
 rust-version = "1.95"
 authors = ["Gleicon Moraes <gleicon@gmail.com>"]
@@ -136,7 +136,7 @@ pollster = "0.4"
 # Signal handling for timeout timer (async-safe)
 
 # HTTP client for outbound fetch()
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "blocking"] }
 
 # WebSocket support
 tokio-tungstenite = "0.24"

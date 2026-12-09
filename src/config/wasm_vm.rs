@@ -75,6 +75,41 @@ fn default_wasm_vm_port() -> u16 {
     8080
 }
 
+/// Download a distro erofs over http(s). Runs on a dedicated thread so the
+/// blocking client never starts a runtime inside the async one that calls
+/// `load_image`. Bounded to cap host memory (the image is held in RAM), with a
+/// request timeout so a dead host cannot wedge startup.
+///
+/// The URL is trusted operator config — the same trust tier as `wasm_vm.distro`
+/// as a local path (which can already read any file the process can). It is not
+/// guest- or tenant-controlled. An operator that exposes app configs to untrusted
+/// parties must allowlist distro hosts before fetching (SSRF); it is not done here
+/// because the feature's purpose is self-hosting (loopback/LAN/S3), which a
+/// private-IP block would defeat.
+fn download_distro(url: &str) -> anyhow::Result<Vec<u8>> {
+    const WASM_VM_DISTRO_DOWNLOAD_BYTES_MAX: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB
+    const WASM_VM_DISTRO_DOWNLOAD_TIMEOUT_SECS: u64 = 300;
+    let url = url.to_string();
+    std::thread::spawn(move || -> anyhow::Result<Vec<u8>> {
+        let client = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(WASM_VM_DISTRO_DOWNLOAD_TIMEOUT_SECS))
+            .build()?;
+        let resp = client.get(&url).send()?.error_for_status()?;
+        if let Some(len) = resp.content_length() {
+            if len > WASM_VM_DISTRO_DOWNLOAD_BYTES_MAX {
+                return Err(anyhow::anyhow!("distro {len} bytes exceeds {WASM_VM_DISTRO_DOWNLOAD_BYTES_MAX}"));
+            }
+        }
+        let bytes = resp.bytes()?;
+        if bytes.len() as u64 > WASM_VM_DISTRO_DOWNLOAD_BYTES_MAX {
+            return Err(anyhow::anyhow!("distro {} bytes exceeds {WASM_VM_DISTRO_DOWNLOAD_BYTES_MAX}", bytes.len()));
+        }
+        Ok(bytes.to_vec())
+    })
+    .join()
+    .map_err(|_| anyhow::anyhow!("distro download thread panicked"))?
+}
+
 impl WasmVmManifest {
     /// Append validation errors for this manifest: empty fields and path
     /// traversal, mirroring how entrypoint/sliver paths are checked.
@@ -168,8 +203,20 @@ impl WasmVmManifest {
             return Err(anyhow!("wasm-vm bundle '{}' is empty", bundle_path.display()));
         }
 
+        // `distro` is an http(s) URL (nano downloads the erofs once, here) or a
+        // local erofs path. Either way the image ends up as in-memory bytes; the
+        // wasm-vm isolate has no outbound fetch, so the download happens host-side.
         let distro_erofs = match &self.distro {
-            Some(p) if !p.is_empty() => {
+            Some(p) if p.is_empty() => None,
+            Some(p) if p.starts_with("http://") || p.starts_with("https://") => {
+                let bytes = download_distro(p)
+                    .with_context(|| format!("downloading wasm-vm distro '{p}'"))?;
+                if bytes.is_empty() {
+                    return Err(anyhow!("wasm-vm distro '{p}' downloaded empty"));
+                }
+                Some(std::sync::Arc::new(bytes))
+            }
+            Some(p) => {
                 if p.contains("..") {
                     return Err(anyhow!("wasm_vm.distro path '{p}' contains '..'"));
                 }
@@ -181,7 +228,7 @@ impl WasmVmManifest {
                 }
                 Some(std::sync::Arc::new(bytes))
             }
-            _ => None,
+            None => None,
         };
 
         Ok(crate::worker::WasmVmImage {

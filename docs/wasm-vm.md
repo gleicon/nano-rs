@@ -80,6 +80,14 @@ labelled `kwroot` (block size 4096) with an arm64 user space, `/sbin/init` →
 busybox, and the kw `/etc/inittab`. `build-distro-erofs.sh` adds the init glue to
 an OCI image.
 
+`wasm_vm.distro` is either a **local erofs path** or an **`http(s)://` URL**. For a
+URL, nano downloads the erofs once at startup (held in memory, bounded 2 GiB,
+5-minute timeout) and boots it — so you can serve your own erofs from static
+hosting or S3 and point many deployments at one URL. The URL is trusted operator
+config (same tier as a local path); nano does not allowlist hosts, so if app
+configs come from untrusted parties, allowlist distro hosts upstream. (The fetch
+is host-side: the wasm-vm isolate has no outbound network.)
+
 Prebuilt (curl, checksum-verified against the release's `distros.json`):
 
 ```
