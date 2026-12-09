@@ -4,7 +4,7 @@
       "hostname": "nginx.local",
       "entrypoint": "",
       "wasm_vm": {
-        "kernel": "REPLACE/package/dist/unkernel.wasm",
+        "kernel": "REPLACE/unkernel-up.wasm",
         "bundle": "REPLACE/unkernel.bundle.fetch.js",
         "distro": "REPLACE/nginx.erofs",
         "command": "/docker-entrypoint.sh nginx -g 'daemon off;' &",

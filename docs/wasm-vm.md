@@ -21,34 +21,15 @@ needs: the loader bundle and (optionally) a distro image.
 
 ## How it works
 
-unkernel ships a JavaScript loader whose entry point is the async function
-`createKernel(options)`; it compiles and runs the kernel wasm and returns a `vm`
-handle. nano drives that SDK from Rust through V8 — it never touches
-virtio/vsock directly.
+A wasm-vm worker (`src/worker/wasm_vm/`) runs unkernel's JS loader in a heap-capped
+V8 isolate: it loads the bundle (which defines `globalThis.createKernel`), injects
+the kernel wasm and distro erofs as `ArrayBuffer`s, and calls
+`createKernel({ kernel, distro })`. V8 has no event loop, so nano drives one (fire
+timers + `pump_message_loop` + microtask checkpoint) until the SDK's promises
+resolve. Each request is one `vm.fetch` into the guest's server over vsock. The
+isolate is `!Send` and lives on its worker thread for the guest's life.
 
-1. `scripts/build-wasm-vm-bundle.sh` flattens unkernel's loader (`dist/web.mjs`)
-   into one IIFE that, run as a classic script in a V8 isolate, defines
-   `globalThis.createKernel` plus the minimal `Headers`/`Response`/`Request` and
-   WHATWG streams the fetch path needs.
-2. A wasm-vm worker (`src/worker/wasm_vm/`) creates a heap-capped V8 isolate,
-   installs host globals the SDK expects (`setTimeout`, `crypto.getRandomValues`,
-   `performance`, `TextEncoder`/`TextDecoder`, `navigator`, `queueMicrotask`,
-   `MessageChannel`), loads the bundle, and injects the kernel wasm (and the
-   distro erofs, if any) as global `ArrayBuffer`s.
-3. The boot script calls the SDK:
-   `const vm = await createKernel({ kernel: new Uint8Array(__wasm), distro })`,
-   where `distro` is a read-only in-memory `BlockDevice` over the injected erofs
-   bytes. Then `vm.onOutput(cb)` streams the guest console and `vm.write(cmd)`
-   runs the workload.
-4. Each request becomes `vm.fetch(url, { method, headers, body })` — HTTP into
-   the guest's server over unkernel's vsock — and the `Response` is read back as
-   bytes. The request body goes in as an `ArrayBuffer`, the response body comes
-   out as a `Uint8Array` (no base64).
-5. V8 has no event loop, so nano drives one itself (fire timers +
-   `pump_message_loop` + microtask checkpoint) until the SDK's async
-   `createKernel` / `vm.fetch` / `vm.exited` promises resolve. The isolate is
-   `!Send` and lives on its worker thread for the guest's whole life (server
-   mode: one resident guest reused across requests).
+Full walkthrough (globals, boot script, body handling): `docs/wasm-vm-architecture.md`.
 
 ## Quickstart
 
@@ -60,8 +41,7 @@ scripts/wasm-vm-doctor.sh [unkernel-package-dir]   # check build tools (report-o
 cargo build --bin nano-rs
 ```
 
-A wasm-vm needs two inputs, both produced at build time (nano needs none of these
-tools at run time):
+A wasm-vm needs two inputs, both produced at build time:
 
 - **Loader bundle** — `scripts/build-wasm-vm-bundle.sh <unkernel-package-dir>
   unkernel.bundle.fetch.js` flattens unkernel's loader (`dist/web.mjs`) into one
@@ -125,7 +105,7 @@ container runtime.
     "hostname": "app.local",
     "entrypoint": "",
     "wasm_vm": {
-      "kernel": "/abs/package/dist/unkernel.wasm",
+      "kernel": "/abs/unkernel-up.wasm",
       "bundle": "/abs/unkernel.bundle.fetch.js",
       "distro": "/abs/nginx.erofs",
       "command": "/docker-entrypoint.sh nginx -g 'daemon off;' &",
@@ -167,10 +147,11 @@ Notes:
   `GET /` probe (operator traffic, before any client request) and captures a
   baseline snapshot there — so no client/tenant request state is baked into the
   snapshot; later boots restore from it and log `ready in <N> ms (restored)`. The
-  temp file is written `0600`, `O_NOFOLLOW`, `create_new`, then renamed. The snapshot is tied to the
-  kernel build and distro image — a mismatch (after an upgrade) is rejected, the
-  stale file is removed, and the guest cold-boots, capturing a fresh one. The file
-  is the guest's memory (tens to hundreds of MiB); needs unkernel >= v0.3.0-261208.
+  temp file is written `0600`, `O_NOFOLLOW`, `create_new`, then renamed.
+  The snapshot is tied to the kernel build and distro image — a mismatch (after an
+  upgrade) is rejected, the stale file is removed, and the guest cold-boots,
+  capturing a fresh one. The file is the guest's memory (tens to hundreds of MiB);
+  needs unkernel >= v0.3.0-261208.
   The win scales with cold-start cost: large for a slow binder (a migrating app),
   negligible for one that binds instantly (nginx).
 - `/` inside a distro is a read-only overlay — write to `/tmp`.
@@ -225,9 +206,6 @@ Operational notes:
   the kernel wasm, loader bundle, and distro images together.
 - `fetch-wasm-vm-distro.sh` downloads from `github.com/pithings/unkernel`
   releases — an availability dependency on that repo.
-- Distributing a kernel wasm invokes GPL-2.0 (source-offer). The
-  aggregation-vs-derivative question for a loader over a stable API is a legal
-  determination, out of scope for this document.
 
 ## Limitations
 
