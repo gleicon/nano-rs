@@ -199,8 +199,12 @@ pub fn connect(host: &str, port: u16) -> i64 {
     NET.with(|n| {
         let mut borrow = n.borrow_mut();
         let Some(w) = borrow.as_mut() else { return -1 };
-        // Static CIDR/preset rules, or a name rule whose hostname resolved to this IP.
-        if !w.policy.allows(NetProto::Tcp, ip, port) && !w.dyn_allows(NetProto::Tcp, ip, port) {
+        // Static CIDR/preset rules, or a name rule whose hostname resolved to this
+        // IP — but the hard floor overrides the name-rule path (the static `allows`
+        // already applies it) so a rebound name cannot reach a floor address.
+        let ok = w.policy.allows(NetProto::Tcp, ip, port)
+            || (!w.policy.floor_denied(ip) && w.dyn_allows(NetProto::Tcp, ip, port));
+        if !ok {
             return -1;
         }
         if w.live.load(Ordering::Relaxed) >= NET_CONNS_MAX {
@@ -280,12 +284,15 @@ fn send_cmd(id: u64, cmd: WriteCmd) {
 pub fn lookup(name: &str) -> Vec<String> {
     // Gate on the policy: a guest with no DNS rule cannot use the host resolver as
     // a scan/exfil channel. Also read any name-rule effects for this name up front.
-    let (allowed, effects) = NET.with(|n| {
+    let (dns_any, effects) = NET.with(|n| {
         n.borrow().as_ref().map_or((false, Vec::new()), |w| {
             (w.policy.allows_dns(), w.policy.name_effects(name))
         })
     });
-    if !allowed {
+    // Resolve any name only under an explicit port-53 rule / allow_all. A name rule
+    // alone resolves ONLY the names it matches — it must not become a general
+    // resolver the guest can query for arbitrary names (DNS exfil channel).
+    if !dns_any && effects.is_empty() {
         return Vec::new();
     }
     // ToSocketAddrs needs a port; 0 is fine, we only read the IPs.
@@ -305,6 +312,11 @@ pub fn lookup(name: &str) -> Vec<String> {
         NET.with(|n| {
             if let Some(w) = n.borrow_mut().as_mut() {
                 for ip in &ips {
+                    // Never admit a floor-blocked IP via a name rule (DNS rebinding
+                    // to loopback/RFC1918/metadata); the floor still wins.
+                    if w.policy.floor_denied(*ip) {
+                        continue;
+                    }
                     if w.dyn_allow.len() >= NET_DYN_ALLOW_MAX && !w.dyn_allow.contains_key(ip) {
                         continue;
                     }
@@ -325,7 +337,9 @@ pub fn udp_open(host: &str, port: u16) -> i64 {
     NET.with(|n| {
         let mut borrow = n.borrow_mut();
         let Some(w) = borrow.as_mut() else { return -1 };
-        if !w.policy.allows(NetProto::Udp, ip, port) && !w.dyn_allows(NetProto::Udp, ip, port) {
+        let ok = w.policy.allows(NetProto::Udp, ip, port)
+            || (!w.policy.floor_denied(ip) && w.dyn_allows(NetProto::Udp, ip, port));
+        if !ok {
             return -1;
         }
         if w.live.load(Ordering::Relaxed) >= NET_CONNS_MAX {

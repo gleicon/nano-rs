@@ -119,6 +119,14 @@ impl NetPolicy {
         self.rules.iter().any(|r| r.matches(proto, ip, port))
     }
 
+    /// True when the hard floor denies this IP (loopback / RFC1918 / CGNAT /
+    /// link-local / cloud-metadata / reserved), unless the operator dropped the
+    /// floor with `allow_private`. The caller applies this to name-rule IPs so a
+    /// hostname that resolves to a floor address (DNS rebinding) cannot reach it.
+    pub fn floor_denied(&self, ip: Ipv4Addr) -> bool {
+        !self.allow_private && is_floor_blocked(ip)
+    }
+
     /// True when no rule allows anything and `allow_all` is off — the guest has no
     /// egress at all (the default). Lets the caller skip wiring the backend.
     pub fn is_deny_all(&self) -> bool {
@@ -136,17 +144,14 @@ impl NetPolicy {
             .collect()
     }
 
-    /// Whether the guest may resolve names: `allow_all`, or a rule that *explicitly*
-    /// lists port 53 (the `dns` preset). An any-port rule (empty `ports`) does NOT
-    /// grant DNS — DNS to the host resolver must be opted into on purpose, so a
-    /// narrow "all ports to host X" rule can't incidentally enable name resolution.
-    /// Without this, lookups are refused so a guest cannot use the host resolver as
-    /// an exfil/scan channel.
+    /// Whether the guest may resolve *any* name: `allow_all`, or a rule that
+    /// *explicitly* lists port 53 (the `dns` preset). An any-port rule (empty
+    /// `ports`) does NOT grant DNS — DNS to the host resolver must be opted into on
+    /// purpose. A name rule grants resolution only for the names it matches (checked
+    /// via `name_effects` in `lookup`), not a general resolver channel — so a guest
+    /// cannot use the host resolver as an exfil/scan channel for arbitrary names.
     pub fn allows_dns(&self) -> bool {
-        self.allow_all
-            || self.rules.iter().any(|r| r.ports.contains(&53))
-            // Name rules need DNS to resolve the hostnames they allow.
-            || !self.name_rules.is_empty()
+        self.allow_all || self.rules.iter().any(|r| r.ports.contains(&53))
     }
 }
 
@@ -311,10 +316,32 @@ mod tests {
         assert_eq!(p.name_effects("API.Example.com").len(), 1);
         assert_eq!(p.name_effects("api.example.com.").len(), 1);
         assert!(p.name_effects("other.example.com").is_empty());
-        // Name rules imply DNS (needed to resolve), but no direct IP allow.
-        assert!(p.allows_dns());
+        // A name rule does NOT open a general resolver (no explicit 53 / allow_all),
+        // and grants no direct IP allow.
+        assert!(!p.allows_dns());
         assert!(!p.allows(NetProto::Tcp, ip("104.20.23.154"), 443));
         assert!(!p.is_deny_all());
+    }
+
+    #[test]
+    fn floor_denied_overrides_name_rule_ips() {
+        // Default floor: a name rule's resolved IP is still floor-denied (DNS
+        // rebinding to loopback/RFC1918/metadata cannot slip through).
+        let p = NetPolicy {
+            name_rules: vec![NameRule {
+                proto: NetProto::Tcp,
+                host: "evil.example".to_string(),
+                ports: vec![80],
+            }],
+            ..Default::default()
+        };
+        for blocked in ["127.0.0.1", "10.0.0.5", "169.254.169.254", "192.168.1.1"] {
+            assert!(p.floor_denied(ip(blocked)), "{blocked} must stay floor-denied");
+        }
+        assert!(!p.floor_denied(ip("8.8.8.8")));
+        // Dropping the floor lifts it (operator opt-in).
+        let open = NetPolicy { allow_private: true, ..p };
+        assert!(!open.floor_denied(ip("169.254.169.254")));
     }
 
     #[test]

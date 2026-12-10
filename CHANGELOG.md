@@ -3,6 +3,17 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.16.1] - 2026-12-10
+
+### Security
+
+- **Hostname rules obey the private/metadata floor (DNS rebinding).** A hostname egress rule admitted the IPs its name resolved to without re-checking the hard floor, so a name that resolved (or was made to resolve) to `169.254.169.254` / loopback / RFC1918 could be reached. `connect`/`udp_open` now gate the name-rule path behind `floor_denied`, and `lookup` never caches a floor IP in the allowlist, so a rebound name cannot reach a floor address unless `allow_private` is set.
+- **A name rule no longer opens a general DNS resolver.** `allows_dns` reverts to meaning only `allow_all` / an explicit port-53 rule; a hostname rule now resolves **only** the names it matches (`lookup` gates on `allows_dns() || name_effects(name)`), closing a DNS exfil channel where any name rule let the guest resolve arbitrary names through the host resolver.
+
+### Added
+
+- **wasm-vm architecture drawing** (`docs/wasm-vm-architecture.md`, website): a where-things-run diagram (process / worker threads / isolates / guest / net bridge), a JS-vs-wasm-vm worker comparison, the egress/ingress networking path, and a summary of the VMM-style behaviors nano implements as a virtualization host.
+
 ## [2.16.0] - 2026-12-10
 
 ### Added
