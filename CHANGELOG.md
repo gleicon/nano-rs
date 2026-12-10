@@ -3,6 +3,12 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.16.4] - 2026-12-10
+
+### Added
+
+- **`scripts/wasm-vm-examples-test.sh`** — a non-destructive harness that checks which artifacts/distros are present and boots each `examples/wasm-vm` manifest against them, asserting the served response (`check` / `run [NAME…]`, `--art DIR` repeatable, `--alpine-url`, `--boot-scale`). It writes only temp manifests in a private mktemp dir (removed on exit) and stops the one nano process it starts. Verified: egress, alpine-url (URL distro), gitea, wordpress all PASS against the local artifacts; nginx skips when no `nginx.erofs` is supplied.
+
 ## [2.16.3] - 2026-12-10
 
 ### Added

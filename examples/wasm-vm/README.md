@@ -22,6 +22,29 @@ musl (alpine) and glibc (debian, php, …) boot: the distro init is injected, an
 image's own init (s6/systemd) is not required. The overlay root is read-only —
 apps write to `/tmp` (or a tmpfs mounted over a path in the manifest `command`).
 
+## Test them all (scripted)
+
+`scripts/wasm-vm-examples-test.sh` boots each manifest against artifacts you point
+it at and checks it serves. It is non-destructive: it writes only temp manifests in
+a private mktemp dir (removed on exit), runs the nano binary in the background,
+curls it, and stops that one process — it deletes nothing outside its temp dir.
+
+```
+# what's present (artifact dirs hold unkernel-up.wasm, the bundle, and *.erofs):
+scripts/wasm-vm-examples-test.sh check --art /path/to/artifacts
+
+# run all runnable examples (missing distros are skipped, not failed):
+scripts/wasm-vm-examples-test.sh run --art /path/to/artifacts
+
+# a subset, a URL distro for alpine-url, slow-machine boot waits:
+scripts/wasm-vm-examples-test.sh run gitea wordpress --art DIR \
+  --alpine-url https://.../alpine.erofs --boot-scale 2
+```
+
+`--art` is repeatable (artifacts may live in several dirs) and can be set via
+`NANO_WASMVM_ART` (colon-separated). It auto-finds the nano binary under `target/`.
+Each example prints PASS/FAIL against an expected response; a FAIL keeps its log.
+
 ## Steps
 
 1. Build nano:
