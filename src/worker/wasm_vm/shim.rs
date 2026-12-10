@@ -76,7 +76,9 @@ pub(crate) const PRELUDE_JS: &str = r#"
     // Guest networking backend (installed only when nano sets __netEnabled, i.e.
     // the app's egress policy allows something). connect/lookup bridge to the host
     // functions; socket events arrive via __netDeliver, called from the host each
-    // pump turn. pause/resume/buffered are no-ops for now (backpressure deferred).
+    // pump turn. `buffered` reports host-side queued bytes so the guest throttles
+    // writes (guest->host backpressure); pause/resume stay no-ops (host->guest flow
+    // control is handled by the host's bounded event queue).
     globalThis.__netConns = {};
     globalThis.__netDeliver = function(id, kind, payload){
       const ev = globalThis.__netConns[id];
@@ -85,6 +87,16 @@ pub(crate) const PRELUDE_JS: &str = r#"
       else if (kind === 'data') ev.onData(new Uint8Array(payload));
       else if (kind === 'end') ev.onEnd();
       else if (kind === 'close') { delete globalThis.__netConns[id]; ev.onClose(payload ? new Error('reset') : null); }
+    };
+    // UDP flows (backend.udp): the guest's net stack opens one per peer and pumps
+    // datagrams; onMessage delivers received datagrams, onClose signals an error
+    // (ECONNREFUSED -> the guest raises ICMP port-unreachable).
+    globalThis.__netUdps = {};
+    globalThis.__netUdpDeliver = function(id, kind, payload){
+      const cb = globalThis.__netUdps[id];
+      if (!cb) return;
+      if (kind === 'message') cb.onMessage(new Uint8Array(payload));
+      else if (kind === 'close') { delete globalThis.__netUdps[id]; cb.onClose && cb.onClose({ code: 'ECONNREFUSED' }); }
     };
     globalThis.__netBackend = {
       lookup(name){ const s = globalThis.__netLookup(name); return Promise.resolve(s ? s.split(',') : []); },
@@ -95,7 +107,15 @@ pub(crate) const PRELUDE_JS: &str = r#"
         globalThis.__netConns[id] = ev;
         return { write(d){ globalThis.__netWrite(id, d); }, end(){ globalThis.__netEnd(id); },
           destroy(){ delete globalThis.__netConns[id]; globalThis.__netDestroy(id); },
-          pause(){}, resume(){}, get buffered(){ return 0; } };
+          pause(){}, resume(){}, get buffered(){ return globalThis.__netBuffered(id); } };
+      },
+      udp(addr, cb){
+        const id = globalThis.__netUdpOpen(addr.host, addr.port);
+        if (id < 0){ Promise.resolve().then(()=>cb.onClose && cb.onClose({ code: 'ECONNREFUSED' }));
+          return { send(){}, close(){} }; }
+        globalThis.__netUdps[id] = cb;
+        return { send(d){ globalThis.__netUdpSend(id, d); },
+          close(){ delete globalThis.__netUdps[id]; globalThis.__netUdpClose(id); } };
       },
     };
     globalThis.__kernelOpts = function(){

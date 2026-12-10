@@ -78,11 +78,27 @@ impl Ipv4Cidr {
     }
 }
 
+/// One hostname allow rule: a transport, a hostname, and a port set. The host side
+/// resolves the name (via the guest's `lookup`) and admits exactly the IPs it
+/// returns — so `to: "api.example.com"` reaches that name's addresses without the
+/// operator pinning a CIDR. Matched case-insensitively against the exact name;
+/// wildcards/suffixes are not modeled.
+#[derive(Debug, Clone)]
+pub struct NameRule {
+    pub proto: NetProto,
+    /// Lowercased, trailing-dot-stripped hostname.
+    pub host: String,
+    /// Allowed ports; empty means every port.
+    pub ports: Vec<u16>,
+}
+
 /// Compiled egress policy for one wasm-vm app.
 #[derive(Debug, Clone, Default)]
 pub struct NetPolicy {
     /// Allow rules; a connect is permitted if any matches (after the floor).
     pub rules: Vec<NetRule>,
+    /// Hostname allow rules; the resolved IPs are admitted at `lookup` time.
+    pub name_rules: Vec<NameRule>,
     /// Drop the private/loopback/link-local/metadata floor (operator opt-in).
     pub allow_private: bool,
     /// Allow every destination and port (still subject to the floor unless
@@ -106,7 +122,18 @@ impl NetPolicy {
     /// True when no rule allows anything and `allow_all` is off — the guest has no
     /// egress at all (the default). Lets the caller skip wiring the backend.
     pub fn is_deny_all(&self) -> bool {
-        !self.allow_all && self.rules.is_empty()
+        !self.allow_all && self.rules.is_empty() && self.name_rules.is_empty()
+    }
+
+    /// Effects (proto, ports) for every name rule matching `name` (case-insensitive,
+    /// exact host). Empty = no rule matched, so the resolved IPs are not admitted.
+    pub fn name_effects(&self, name: &str) -> Vec<(NetProto, Vec<u16>)> {
+        let name = name.trim_end_matches('.').to_ascii_lowercase();
+        self.name_rules
+            .iter()
+            .filter(|r| r.host == name)
+            .map(|r| (r.proto, r.ports.clone()))
+            .collect()
     }
 
     /// Whether the guest may resolve names: `allow_all`, or a rule that *explicitly*
@@ -116,7 +143,10 @@ impl NetPolicy {
     /// Without this, lookups are refused so a guest cannot use the host resolver as
     /// an exfil/scan channel.
     pub fn allows_dns(&self) -> bool {
-        self.allow_all || self.rules.iter().any(|r| r.ports.contains(&53))
+        self.allow_all
+            || self.rules.iter().any(|r| r.ports.contains(&53))
+            // Name rules need DNS to resolve the hostnames they allow.
+            || !self.name_rules.is_empty()
     }
 }
 
@@ -265,6 +295,26 @@ mod tests {
             ..Default::default()
         };
         assert!(!anyport.allows_dns());
+    }
+
+    #[test]
+    fn name_effects_match_case_insensitively() {
+        let p = NetPolicy {
+            name_rules: vec![NameRule {
+                proto: NetProto::Tcp,
+                host: "api.example.com".to_string(),
+                ports: vec![443],
+            }],
+            ..Default::default()
+        };
+        // Exact (any case, trailing dot) matches; others do not.
+        assert_eq!(p.name_effects("API.Example.com").len(), 1);
+        assert_eq!(p.name_effects("api.example.com.").len(), 1);
+        assert!(p.name_effects("other.example.com").is_empty());
+        // Name rules imply DNS (needed to resolve), but no direct IP allow.
+        assert!(p.allows_dns());
+        assert!(!p.allows(NetProto::Tcp, ip("104.20.23.154"), 443));
+        assert!(!p.is_deny_all());
     }
 
     #[test]

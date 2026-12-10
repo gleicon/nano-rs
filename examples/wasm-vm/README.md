@@ -123,6 +123,7 @@ fresh capture (it is also auto-dropped on a kernel/distro change).
   start-up, set `port` to its listen port. Writes outside `/tmp` hit the read-only
   overlay — point data/config dirs at `/tmp` (ephemeral).
 - **Egress is deny-all** until `wasm_vm.network` opens it (security-group model).
-  `egress.json` shows a guest fetching out with `network: { presets: ["dns","web"] }`;
-  without a `network` block the same `wget` fails (`bad address`). See the
-  Networking section of `docs/wasm-vm.md`.
+  `egress.json` shows a guest fetching out with a **hostname** rule
+  (`to: "example.com"`, admitting the IPs it resolves to) plus a UDP DNS rule;
+  without a `network` block the same `wget` fails (`bad address`). Rules take a CIDR
+  or a hostname, `proto: tcp|udp`. See the Networking section of `docs/wasm-vm.md`.

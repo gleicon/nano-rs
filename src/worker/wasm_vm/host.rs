@@ -227,6 +227,18 @@ pub(crate) fn net_write(
     super::net_runtime::write(id as u64, bytes);
 }
 
+/// `__netBuffered(id)` -> bytes queued guest->server but not yet written (0 if
+/// unknown). The shim's `NetConnection.buffered` getter reads this for backpressure.
+pub(crate) fn net_buffered(
+    scope: &mut v8::PinnedRef<v8::HandleScope>,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let id = args.get(0).integer_value(scope).unwrap_or(-1);
+    let n = if id >= 0 { super::net_runtime::buffered(id as u64) } else { 0 };
+    rv.set_double(n as f64);
+}
+
 /// `__netEnd(id)` -> half-close the connection.
 pub(crate) fn net_end(
     scope: &mut v8::PinnedRef<v8::HandleScope>,
@@ -248,6 +260,62 @@ pub(crate) fn net_destroy(
     let id = args.get(0).integer_value(scope).unwrap_or(-1);
     if id >= 0 {
         super::net_runtime::destroy(id as u64);
+    }
+}
+
+/// `__netUdpOpen(host, port)` -> flow id, or `-1` if refused/off. `host` is an IPv4
+/// literal (the guest put the resolved address in its UDP packet).
+pub(crate) fn net_udp_open(
+    scope: &mut v8::PinnedRef<v8::HandleScope>,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let host = args
+        .get(0)
+        .to_string(scope)
+        .map(|s| s.to_rust_string_lossy(scope))
+        .unwrap_or_default();
+    let port = args.get(1).integer_value(scope).unwrap_or(0).clamp(0, 65535) as u16;
+    rv.set_double(super::net_runtime::udp_open(&host, port) as f64);
+}
+
+/// `__netUdpSend(id, u8array)` -> queue a datagram on the flow.
+pub(crate) fn net_udp_send(
+    scope: &mut v8::PinnedRef<v8::HandleScope>,
+    args: v8::FunctionCallbackArguments,
+    _rv: v8::ReturnValue,
+) {
+    let id = args.get(0).integer_value(scope).unwrap_or(-1);
+    if id < 0 {
+        return;
+    }
+    let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(args.get(1)) else {
+        return;
+    };
+    let offset = view.byte_offset();
+    let len = view.byte_length();
+    let Some(buffer) = view.buffer(scope) else {
+        return;
+    };
+    let store = buffer.get_backing_store();
+    let mut bytes = vec![0u8; len];
+    for (i, b) in bytes.iter_mut().enumerate() {
+        if let Some(cell) = store.get(offset + i) {
+            *b = cell.get();
+        }
+    }
+    super::net_runtime::udp_send(id as u64, bytes);
+}
+
+/// `__netUdpClose(id)` -> close the UDP flow.
+pub(crate) fn net_udp_close(
+    scope: &mut v8::PinnedRef<v8::HandleScope>,
+    args: v8::FunctionCallbackArguments,
+    _rv: v8::ReturnValue,
+) {
+    let id = args.get(0).integer_value(scope).unwrap_or(-1);
+    if id >= 0 {
+        super::net_runtime::udp_close(id as u64);
     }
 }
 

@@ -3,6 +3,17 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.16.0] - 2026-12-10
+
+### Added
+
+- **UDP egress.** Guest UDP flows (QUIC, NTP, DNS to an explicit server, custom UDP) now bridge to host `UdpSocket`s via a new `backend.udp` in the shim and `__netUdpOpen`/`Send`/`Close` host functions, gated by the same `NetPolicy`. A flow's outbound datagram queue drops on overflow rather than blocking (UDP is unreliable by design, so loss under flood stays in-semantics and bounds host memory); a refused or failed flow surfaces to the guest as ICMP port-unreachable. Verified live: `nslookup example.com 8.8.8.8` resolves when a `udp … :53` rule allows it, and is refused (`Connection refused`) without one.
+- **Hostname egress rules.** An `egress` rule's `to` now accepts a hostname (`api.example.com`) as well as a CIDR. A hostname rule admits exactly the IPs that name resolves to at `lookup` time — not a raw IP the guest dialed without resolving the name, and not another name sharing an address. Hostname rules imply DNS. Verified live: a `to: "example.com"` rule lets `wget http://example.com` through while `wget http://example.org` is refused under the same policy.
+
+### Changed
+
+- **Guest→host write backpressure.** A TCP connection now tracks queued-but-unwritten bytes and exposes them through the shim's `NetConnection.buffered` getter (`__netBuffered`), so the guest's net stack throttles its writer; a guest that ignores the signal and overruns an 8 MiB cap has the connection aborted. Closes the last unbounded path in the egress bridge (the guest→host write channel).
+
 ## [2.15.2] - 2026-12-09
 
 ### Security

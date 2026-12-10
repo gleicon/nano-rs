@@ -193,7 +193,7 @@ authorized by peer uid (same user only). Override its path with
 
 The guest has **no outbound network** unless the manifest's `wasm_vm.network`
 opens it — deny-by-default, modeled on cloud security groups. nano runs the
-guest's TCP connections and DNS lookups on real host sockets (no Wisp, no proxy);
+guest's TCP and UDP flows and DNS lookups on real host sockets (no Wisp, no proxy);
 the policy is enforced host-side, so the guest cannot bypass it.
 
 ```json
@@ -201,7 +201,9 @@ the policy is enforced host-side, so the guest cannot bypass it.
   "presets": ["dns", "https"],
   "egress": [
     { "proto": "tcp", "to": "0.0.0.0/0", "ports": [80, 443] },
-    { "proto": "tcp", "to": "10.1.2.3/32", "ports": [5432] }
+    { "proto": "tcp", "to": "api.example.com", "ports": [443] },
+    { "proto": "tcp", "to": "10.1.2.3/32", "ports": [5432] },
+    { "proto": "udp", "to": "8.8.8.8/32", "ports": [53] }
   ],
   "allow_private": false,
   "allow_all": false
@@ -210,8 +212,12 @@ the policy is enforced host-side, so the guest cannot bypass it.
 
 - **Deny-all by default.** No `network` (or empty rules) = no egress. A connection
   is allowed only if a rule matches its resolved IPv4 + port + proto.
-- **`egress`** rules: `{ proto: "tcp"|"udp", to: "<IPv4 CIDR>", ports: [..] }`.
+- **`egress`** rules: `{ proto: "tcp"|"udp", to: "<CIDR or hostname>", ports: [..] }`.
   Empty `ports` = any port.
+- **`to`** is an IPv4 CIDR (`0.0.0.0/0`, a bare `1.2.3.4`) **or** a hostname
+  (`api.example.com`). A hostname rule admits exactly the IPs that name resolves to
+  at `lookup` time — not a raw IP the guest dialed without resolving the name, and
+  not another name that happens to share an address. Hostname rules imply DNS.
 - **`presets`** expand to standard rules: `dns`, `http`, `https`, `web` (80+443),
   `postgres`, `mysql`, `redis`, `smtp`, `ntp`.
 - **`allow_private: false`** is a hard floor: loopback, RFC1918/CGNAT private,
@@ -221,11 +227,12 @@ the policy is enforced host-side, so the guest cannot bypass it.
 - **`allow_all: true`** permits every destination and port (still subject to the
   floor). The trusted single-tenant escape hatch.
 
-A refused connection reaches the guest as a connection reset; a name that does not
-resolve, as a DNS failure. Slice limits: **TCP + DNS only** — UDP other than the
-guest's own DHCP/DNS is not carried yet, and there is no read backpressure, so a
-very large, slow download buffers host-side. Enough for `apk`/`apt`, `git`, HTTPS
-APIs and TCP database clients.
+A refused connection reaches the guest as a connection reset (UDP: ICMP
+port-unreachable); a name that does not resolve, as a DNS failure. TCP applies flow
+control both ways — a per-connection `buffered` count throttles the guest's writes
+(hard-capped), and host->guest reads block on a bounded queue. Covers `apk`/`apt`,
+`git`, HTTPS APIs, TCP database clients, and UDP (DNS/NTP/QUIC). Not carried: ICMP
+(`ping` needs a raw socket) and SNI/Host deep-sniff rules.
 
 ## Licensing & dependencies
 
@@ -263,8 +270,9 @@ Operational notes:
 - Images must be arm64 and have a working `/bin/sh`. The kw init is injected, so
   the image's own init is irrelevant; musl (alpine) and glibc (debian) both boot.
   `FROM scratch` / single-static-binary images (no shell) are not supported.
-- Guest networking is deny-all until `network` opens it, and currently carries
-  TCP + DNS only (no UDP beyond the guest's DHCP/DNS; no read backpressure yet).
+- Guest networking is deny-all until `network` opens it. It carries TCP + UDP
+  egress and DNS, with CIDR and hostname rules. No ICMP (`ping`); no SNI/Host
+  deep-sniff rules (hostname rules match resolved IPs, not the TLS/HTTP name).
 
 ## Troubleshooting
 

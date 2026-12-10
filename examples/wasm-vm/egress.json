@@ -9,7 +9,13 @@
         "distro": "REPLACE/alpine.erofs",
         "command": "wget -qO- http://example.com | head -c 200",
         "mode": "exec",
-        "network": { "presets": ["dns", "web"] }
+        "network": {
+          "presets": ["dns"],
+          "egress": [
+            { "proto": "tcp", "to": "example.com", "ports": [80, 443] },
+            { "proto": "udp", "to": "8.8.8.8/32", "ports": [53] }
+          ]
+        }
       },
       "limits": { "memory_mb": 1024, "workers": 1, "timeout_secs": 60 }
     }

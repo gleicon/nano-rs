@@ -73,6 +73,7 @@ impl std::fmt::Debug for WasmVmImage {
             .field("command", &self.command)
             .field("snapshot_path", &self.snapshot_path)
             .field("net_egress_rules", &self.net_policy.rules.len())
+            .field("net_name_rules", &self.net_policy.name_rules.len())
             .field("net_allow_all", &self.net_policy.allow_all)
             .finish()
     }

@@ -377,9 +377,13 @@ fn bind_host_functions(
     bind_fn(scope, context, "__clearTimeout", host::clear_timeout);
     bind_fn(scope, context, "__netConnect", host::net_connect);
     bind_fn(scope, context, "__netWrite", host::net_write);
+    bind_fn(scope, context, "__netBuffered", host::net_buffered);
     bind_fn(scope, context, "__netEnd", host::net_end);
     bind_fn(scope, context, "__netDestroy", host::net_destroy);
     bind_fn(scope, context, "__netLookup", host::net_lookup);
+    bind_fn(scope, context, "__netUdpOpen", host::net_udp_open);
+    bind_fn(scope, context, "__netUdpSend", host::net_udp_send);
+    bind_fn(scope, context, "__netUdpClose", host::net_udp_close);
 }
 
 /// Bind one Rust callback as a global function named `name`.

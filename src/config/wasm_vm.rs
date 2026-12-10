@@ -102,7 +102,8 @@ pub struct NetworkConfig {
 pub struct EgressRule {
     /// `tcp` or `udp`.
     pub proto: String,
-    /// Destination IPv4 CIDR, e.g. `0.0.0.0/0` or `10.1.2.3/32`.
+    /// Destination: an IPv4 CIDR (`0.0.0.0/0`, `10.1.2.3/32`, a bare `1.2.3.4`) or
+    /// a hostname (`api.example.com`), resolved at lookup time to the IPs it admits.
     pub to: String,
     /// Allowed ports; empty = any port.
     #[serde(default)]
@@ -118,7 +119,9 @@ impl WasmVmManifest {
     /// Compile the `network` config into the host-side egress policy. Absent
     /// `network` = deny-all. Errors on an unknown preset, bad proto, or bad CIDR.
     fn compile_net_policy(&self) -> anyhow::Result<crate::worker::wasm_vm::net_policy::NetPolicy> {
-        use crate::worker::wasm_vm::net_policy::{preset_rules, Ipv4Cidr, NetPolicy, NetProto, NetRule};
+        use crate::worker::wasm_vm::net_policy::{
+            preset_rules, Ipv4Cidr, NameRule, NetPolicy, NetProto, NetRule,
+        };
         let mut policy = NetPolicy::default();
         let Some(net) = &self.network else {
             return Ok(policy);
@@ -136,9 +139,19 @@ impl WasmVmManifest {
                 "udp" => NetProto::Udp,
                 other => return Err(anyhow::anyhow!("wasm_vm.network: bad proto '{other}' (tcp|udp)")),
             };
-            let cidr = Ipv4Cidr::parse(&r.to)
-                .map_err(|e| anyhow::anyhow!("wasm_vm.network egress 'to': {e}"))?;
-            policy.rules.push(NetRule { proto, cidr, ports: r.ports.clone() });
+            // An address-shaped `to` (has a `/`, or is a bare IPv4) is a CIDR rule;
+            // anything else is a hostname rule resolved at lookup time.
+            if r.to.contains('/') || r.to.parse::<std::net::Ipv4Addr>().is_ok() {
+                let cidr = Ipv4Cidr::parse(&r.to)
+                    .map_err(|e| anyhow::anyhow!("wasm_vm.network egress 'to': {e}"))?;
+                policy.rules.push(NetRule { proto, cidr, ports: r.ports.clone() });
+            } else {
+                let host = r.to.trim_end_matches('.').to_ascii_lowercase();
+                if host.is_empty() {
+                    return Err(anyhow::anyhow!("wasm_vm.network egress 'to' is empty"));
+                }
+                policy.name_rules.push(NameRule { proto, host, ports: r.ports.clone() });
+            }
         }
         Ok(policy)
     }

@@ -8,10 +8,13 @@
 //! [`drain`], which the boot/serve pump calls each turn. Because a wasm-vm worker
 //! is one std thread with one isolate, the per-worker state is a `thread_local`.
 //!
-//! Slice scope: TCP + DNS, deny-by-default policy. No UDP (beyond the guest's own
-//! DHCP/DNS handling), no pause/resume backpressure yet (reads are delivered as
-//! they arrive); a large, slow consumer could buffer in the isolate — bounded work
-//! for a later pass.
+//! Scope: TCP + UDP egress and DNS, deny-by-default policy. Rules match by CIDR or
+//! by hostname (resolved at `lookup` time to the IPs it admits). Both TCP
+//! directions are flow-controlled: host->guest reads block on the bounded event
+//! queue (TCP backpressure to the server), and guest->host writes expose a
+//! per-connection `buffered` byte count the guest's net stack reads to throttle,
+//! with a hard cap that aborts a guest that ignores it. UDP is unreliable, so its
+//! outbound queue drops on overflow rather than blocking.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -21,7 +24,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::mpsc::{
     channel, unbounded_channel, Receiver, Sender, UnboundedReceiver, UnboundedSender,
 };
@@ -45,6 +48,18 @@ const NET_CONNS_MAX: usize = 128;
 const NET_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Cap on resolved addresses returned to the guest for one name.
 const NET_LOOKUP_ADDRS_MAX: usize = 8;
+/// Hard cap on bytes queued guest->server but not yet written to the socket. The
+/// guest's net stack reads `buffered` and throttles cooperatively; a guest that
+/// ignores that and overruns this cap has its connection aborted (abuse, not a
+/// slow peer), so a write-only guest cannot grow host memory without bound.
+const NET_WRITE_BUF_MAX: usize = 8 * 1024 * 1024;
+/// Bound on a UDP flow's outbound datagram queue. UDP is unreliable by design, so a
+/// datagram enqueued past this is dropped (not blocked): a flooding guest cannot
+/// grow host memory, and the semantics stay within what UDP already allows.
+const NET_UDP_SEND_QUEUE_CAP: usize = 256;
+/// Max resolved IPs held in the per-worker hostname allowlist (name-rule egress).
+/// Bounds the memory a guest can pin by resolving many allowed names.
+const NET_DYN_ALLOW_MAX: usize = 256;
 /// tokio worker threads for all guests' sockets.
 const NET_RUNTIME_WORKER_THREADS: usize = 2;
 
@@ -69,6 +84,19 @@ enum NetEvent {
     End(u64),
     /// `true` when the close was an error/reset.
     Close(u64, bool),
+    /// A datagram received on a UDP flow.
+    UdpData(u64, Vec<u8>),
+    /// A UDP flow ended; `true` on error (delivered to the guest as ECONNREFUSED).
+    UdpClose(u64, bool),
+}
+
+/// Release a live-connection slot when a socket task exits by any path. Shared by
+/// the TCP and UDP tasks so both count against the one [`NET_CONNS_MAX`] budget.
+struct LiveSlot(Arc<AtomicUsize>);
+impl Drop for LiveSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 /// A command from the guest to one connection's socket task.
@@ -80,18 +108,43 @@ enum WriteCmd {
 
 struct Conn {
     write_tx: UnboundedSender<WriteCmd>,
+    /// Bytes queued guest->server but not yet written to the socket: incremented in
+    /// `write`, decremented by the socket task after each `write_all`. The shim's
+    /// `buffered` getter reads it so the guest can apply its own backpressure.
+    buffered: Arc<AtomicUsize>,
+}
+
+struct UdpFlow {
+    send_tx: Sender<Vec<u8>>,
 }
 
 struct WorkerNet {
     policy: NetPolicy,
     next_id: u64,
     conns: HashMap<u64, Conn>,
+    udps: HashMap<u64, UdpFlow>,
     ev_tx: Sender<NetEvent>,
     ev_rx: Receiver<NetEvent>,
-    /// Live socket tasks, incremented in `connect`, decremented when a task exits.
-    /// The connection cap reads this (not `conns.len()`), so rapid connect/destroy
-    /// cannot leave orphaned in-flight tasks above the cap.
+    /// Live socket tasks (TCP + UDP), incremented on open, decremented when a task
+    /// exits. The connection cap reads this (not `conns.len()`), so rapid
+    /// open/close churn cannot leave orphaned in-flight tasks above the cap.
     live: Arc<AtomicUsize>,
+    /// IPs an allowed hostname resolved to, with the proto+ports the matching
+    /// name-rule permits. Populated by `lookup` (name-rule egress), read by
+    /// `connect`/`udp_open` so a name rule admits exactly the IPs its name resolves
+    /// to — never a raw IP the guest dialed without resolving an allowed name.
+    dyn_allow: HashMap<Ipv4Addr, Vec<(NetProto, Vec<u16>)>>,
+}
+
+impl WorkerNet {
+    /// Whether the hostname allowlist admits this destination (name-rule egress).
+    fn dyn_allows(&self, proto: NetProto, ip: Ipv4Addr, port: u16) -> bool {
+        self.dyn_allow.get(&ip).is_some_and(|effects| {
+            effects
+                .iter()
+                .any(|(p, ports)| *p == proto && (ports.is_empty() || ports.contains(&port)))
+        })
+    }
 }
 
 thread_local! {
@@ -107,9 +160,11 @@ pub fn init_worker(policy: NetPolicy) {
             policy,
             next_id: 1,
             conns: HashMap::new(),
+            udps: HashMap::new(),
             ev_tx,
             ev_rx,
             live: Arc::new(AtomicUsize::new(0)),
+            dyn_allow: HashMap::new(),
         });
     });
 }
@@ -127,6 +182,8 @@ pub fn reset() {
     NET.with(|n| {
         if let Some(w) = n.borrow_mut().as_mut() {
             w.conns.clear();
+            w.udps.clear();
+            w.dyn_allow.clear();
             while w.ev_rx.try_recv().is_ok() {}
         }
     });
@@ -142,7 +199,8 @@ pub fn connect(host: &str, port: u16) -> i64 {
     NET.with(|n| {
         let mut borrow = n.borrow_mut();
         let Some(w) = borrow.as_mut() else { return -1 };
-        if !w.policy.allows(NetProto::Tcp, ip, port) {
+        // Static CIDR/preset rules, or a name rule whose hostname resolved to this IP.
+        if !w.policy.allows(NetProto::Tcp, ip, port) && !w.dyn_allows(NetProto::Tcp, ip, port) {
             return -1;
         }
         if w.live.load(Ordering::Relaxed) >= NET_CONNS_MAX {
@@ -151,24 +209,43 @@ pub fn connect(host: &str, port: u16) -> i64 {
         let id = w.next_id;
         w.next_id += 1;
         let (write_tx, write_rx) = unbounded_channel();
-        w.conns.insert(id, Conn { write_tx });
+        let buffered = Arc::new(AtomicUsize::new(0));
+        w.conns.insert(id, Conn { write_tx, buffered: buffered.clone() });
         w.live.fetch_add(1, Ordering::Relaxed);
         let ev = w.ev_tx.clone();
         let live = w.live.clone();
-        runtime().spawn(conn_task(id, ip, port, write_rx, ev, live));
+        runtime().spawn(conn_task(id, ip, port, write_rx, ev, live, buffered));
         id as i64
     })
 }
 
-/// Queue bytes for a connection (guest -> server).
+/// Queue bytes for a connection (guest -> server). Tracks the queued-but-unwritten
+/// byte count for backpressure; a guest that overruns [`NET_WRITE_BUF_MAX`] despite
+/// the `buffered` signal has its connection aborted.
 pub fn write(id: u64, bytes: Vec<u8>) {
     NET.with(|n| {
-        if let Some(w) = n.borrow().as_ref() {
-            if let Some(c) = w.conns.get(&id) {
-                let _ = c.write_tx.send(WriteCmd::Data(bytes));
-            }
+        let mut borrow = n.borrow_mut();
+        let Some(w) = borrow.as_mut() else { return };
+        let Some(c) = w.conns.get(&id) else { return };
+        if c.buffered.load(Ordering::Relaxed) >= NET_WRITE_BUF_MAX {
+            let _ = c.write_tx.send(WriteCmd::Destroy);
+            w.conns.remove(&id);
+            return;
         }
+        c.buffered.fetch_add(bytes.len(), Ordering::Relaxed);
+        let _ = c.write_tx.send(WriteCmd::Data(bytes));
     });
+}
+
+/// Current queued-but-unwritten byte count for a connection (0 if unknown). The
+/// shim's `NetConnection.buffered` getter reads this so the guest throttles writes.
+pub fn buffered(id: u64) -> i64 {
+    NET.with(|n| {
+        n.borrow()
+            .as_ref()
+            .and_then(|w| w.conns.get(&id))
+            .map_or(0, |c| c.buffered.load(Ordering::Relaxed) as i64)
+    })
 }
 
 /// Half-close (guest sent FIN): the server reads EOF, may still send.
@@ -202,8 +279,12 @@ fn send_cmd(id: u64, cmd: WriteCmd) {
 /// Returns an empty vec for a name that does not resolve.
 pub fn lookup(name: &str) -> Vec<String> {
     // Gate on the policy: a guest with no DNS rule cannot use the host resolver as
-    // a scan/exfil channel.
-    let allowed = NET.with(|n| n.borrow().as_ref().is_some_and(|w| w.policy.allows_dns()));
+    // a scan/exfil channel. Also read any name-rule effects for this name up front.
+    let (allowed, effects) = NET.with(|n| {
+        n.borrow().as_ref().map_or((false, Vec::new()), |w| {
+            (w.policy.allows_dns(), w.policy.name_effects(name))
+        })
+    });
     if !allowed {
         return Vec::new();
     }
@@ -211,13 +292,76 @@ pub fn lookup(name: &str) -> Vec<String> {
     let Ok(addrs) = (name, 0u16).to_socket_addrs() else {
         return Vec::new();
     };
-    addrs
+    let ips: Vec<Ipv4Addr> = addrs
         .filter_map(|a| match a.ip() {
-            std::net::IpAddr::V4(v4) => Some(v4.to_string()),
+            std::net::IpAddr::V4(v4) => Some(v4),
             std::net::IpAddr::V6(_) => None,
         })
         .take(NET_LOOKUP_ADDRS_MAX)
-        .collect()
+        .collect();
+    // Admit the resolved IPs for every name rule that matched this name, so a later
+    // connect/udp_open to one of them passes (name-rule egress).
+    if !effects.is_empty() {
+        NET.with(|n| {
+            if let Some(w) = n.borrow_mut().as_mut() {
+                for ip in &ips {
+                    if w.dyn_allow.len() >= NET_DYN_ALLOW_MAX && !w.dyn_allow.contains_key(ip) {
+                        continue;
+                    }
+                    w.dyn_allow.entry(*ip).or_default().extend(effects.iter().cloned());
+                }
+            }
+        });
+    }
+    ips.iter().map(Ipv4Addr::to_string).collect()
+}
+
+/// Open a UDP flow to an already-resolved IPv4 `host:port`. Returns a flow id, or
+/// `-1` if networking is off, the host is not IPv4, or the policy refuses it.
+pub fn udp_open(host: &str, port: u16) -> i64 {
+    let Ok(ip) = host.parse::<Ipv4Addr>() else {
+        return -1;
+    };
+    NET.with(|n| {
+        let mut borrow = n.borrow_mut();
+        let Some(w) = borrow.as_mut() else { return -1 };
+        if !w.policy.allows(NetProto::Udp, ip, port) && !w.dyn_allows(NetProto::Udp, ip, port) {
+            return -1;
+        }
+        if w.live.load(Ordering::Relaxed) >= NET_CONNS_MAX {
+            return -1;
+        }
+        let id = w.next_id;
+        w.next_id += 1;
+        let (send_tx, send_rx) = channel(NET_UDP_SEND_QUEUE_CAP);
+        w.udps.insert(id, UdpFlow { send_tx });
+        w.live.fetch_add(1, Ordering::Relaxed);
+        let ev = w.ev_tx.clone();
+        let live = w.live.clone();
+        runtime().spawn(udp_task(id, ip, port, send_rx, ev, live));
+        id as i64
+    })
+}
+
+/// Queue a datagram on a UDP flow. Dropped if the flow's send queue is full — UDP
+/// is unreliable, so loss under flood is within its semantics (and bounds memory).
+pub fn udp_send(id: u64, bytes: Vec<u8>) {
+    NET.with(|n| {
+        if let Some(w) = n.borrow().as_ref() {
+            if let Some(f) = w.udps.get(&id) {
+                let _ = f.send_tx.try_send(bytes);
+            }
+        }
+    });
+}
+
+/// Close a UDP flow (dropping the send sender ends its task).
+pub fn udp_close(id: u64) {
+    NET.with(|n| {
+        if let Some(w) = n.borrow_mut().as_mut() {
+            w.udps.remove(&id);
+        }
+    });
 }
 
 async fn conn_task(
@@ -227,15 +371,10 @@ async fn conn_task(
     mut write_rx: UnboundedReceiver<WriteCmd>,
     ev: Sender<NetEvent>,
     live: Arc<AtomicUsize>,
+    buffered: Arc<AtomicUsize>,
 ) {
     // Release the live-connection slot whenever this task exits, by any path.
-    struct Slot(Arc<AtomicUsize>);
-    impl Drop for Slot {
-        fn drop(&mut self) {
-            self.0.fetch_sub(1, Ordering::Relaxed);
-        }
-    }
-    let _slot = Slot(live);
+    let _slot = LiveSlot(live);
 
     let stream = match tokio::time::timeout(NET_CONNECT_TIMEOUT, TcpStream::connect((ip, port))).await {
         Ok(Ok(s)) => s,
@@ -274,7 +413,10 @@ async fn conn_task(
     while let Some(cmd) = write_rx.recv().await {
         match cmd {
             WriteCmd::Data(d) => {
-                if wr.write_all(&d).await.is_err() {
+                let len = d.len();
+                let result = wr.write_all(&d).await;
+                buffered.fetch_sub(len, Ordering::Relaxed);
+                if result.is_err() {
                     break;
                 }
             }
@@ -287,6 +429,50 @@ async fn conn_task(
     }
     reader.abort();
     let _ = ev.send(NetEvent::Close(id, false)).await;
+}
+
+/// One UDP flow: bind an ephemeral socket, connect it to the peer so send/recv are
+/// bound to that address, then pump datagrams both ways until the flow closes.
+async fn udp_task(
+    id: u64,
+    ip: Ipv4Addr,
+    port: u16,
+    mut send_rx: Receiver<Vec<u8>>,
+    ev: Sender<NetEvent>,
+    live: Arc<AtomicUsize>,
+) {
+    let _slot = LiveSlot(live);
+    let sock = match UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await {
+        Ok(s) => s,
+        Err(_) => {
+            let _ = ev.send(NetEvent::UdpClose(id, true)).await;
+            return;
+        }
+    };
+    if sock.connect((ip, port)).await.is_err() {
+        let _ = ev.send(NetEvent::UdpClose(id, true)).await;
+        return;
+    }
+    let mut buf = vec![0u8; NET_READ_CHUNK_BYTES];
+    loop {
+        tokio::select! {
+            cmd = send_rx.recv() => match cmd {
+                Some(d) => { let _ = sock.send(&d).await; }
+                None => break, // flow closed (send sender dropped)
+            },
+            recv = sock.recv(&mut buf) => match recv {
+                Ok(n) => {
+                    if ev.send(NetEvent::UdpData(id, buf[..n].to_vec())).await.is_err() {
+                        break;
+                    }
+                }
+                Err(_) => {
+                    let _ = ev.send(NetEvent::UdpClose(id, true)).await;
+                    break;
+                }
+            },
+        }
+    }
 }
 
 /// Deliver queued socket events into the isolate by calling the shim's
@@ -307,8 +493,14 @@ pub fn drain(cs: &mut v8::ContextScope<'_, '_, v8::HandleScope<'_, v8::Context>>
         // A closed connection's id is retired here; later events for it are ignored
         // guest-side (the shim drops it from its map on 'close').
         for e in &out {
-            if let NetEvent::Close(id, _) = e {
-                w.conns.remove(id);
+            match e {
+                NetEvent::Close(id, _) => {
+                    w.conns.remove(id);
+                }
+                NetEvent::UdpClose(id, _) => {
+                    w.udps.remove(id);
+                }
+                _ => {}
             }
         }
         out
@@ -341,6 +533,18 @@ fn deliver(cs: &mut v8::ContextScope<'_, '_, v8::HandleScope<'_, v8::Context>>, 
                 "net-ev",
                 &format!("__netDeliver({id},'close',{err})"),
             );
+        }
+        NetEvent::UdpData(id, data) => {
+            let context = cs.get_current_context();
+            super::inject_array_buffer(cs, context, "__nd_data", data);
+            let _ = super::run_script(
+                cs,
+                "net-ev",
+                &format!("__netUdpDeliver({id},'message',globalThis.__nd_data)"),
+            );
+        }
+        NetEvent::UdpClose(id, err) => {
+            let _ = super::run_script(cs, "net-ev", &format!("__netUdpDeliver({id},'close',{err})"));
         }
     }
 }
