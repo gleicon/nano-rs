@@ -1,0 +1,17 @@
+{
+  "apps": [
+    {
+      "hostname": "alpine-url.local",
+      "entrypoint": "",
+      "wasm_vm": {
+        "kernel": "REPLACE/unkernel-up.wasm",
+        "bundle": "REPLACE/unkernel.bundle.fetch.js",
+        "distro": "https://github.com/pithings/unkernel/releases/download/vREPLACE/alpine.erofs",
+        "command": "cat /etc/alpine-release; uname -a",
+        "mode": "exec"
+      },
+      "limits": { "memory_mb": 1024, "workers": 1, "timeout_secs": 60 }
+    }
+  ],
+  "server": { "port": 8104, "host": "127.0.0.1" }
+}

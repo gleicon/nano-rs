@@ -3,6 +3,12 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.16.3] - 2026-12-10
+
+### Added
+
+- **`examples/wasm-vm/alpine-url.json`** — a URL-distro example: `wasm_vm.distro` is the `alpine.erofs` release URL, so nano downloads and boots it with no local distro build. Verified live: `/etc/alpine-release` → `3.24.4`, `uname` → `aarch64`. README gains a "distro from a URL" section. `egress.json` already demonstrates hostname + UDP egress rules.
+
 ## [2.16.2] - 2026-12-10
 
 ### Changed

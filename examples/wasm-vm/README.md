@@ -3,7 +3,8 @@
 Boot a container rootfs (erofs distro) in a wasm-vm worker and serve it over HTTP.
 Manifests here: `nginx.json` (static server), `gitea.json` (Go app + sqlite),
 `wordpress.json` (php + sqlite; see `wordpress/`), `egress.json` (guest outbound
-networking with a security-group policy).
+networking with a security-group policy), `alpine-url.json` (distro fetched from a
+release URL — no local build).
 
 ![nginx container booting in a wasm-vm worker](../../website/media/wasm-vm-nginx.gif)
 
@@ -12,6 +13,7 @@ Verified on unkernel v0.3.0-261208 (`unkernel-up.wasm`):
 - gitea (190 MB erofs, Go + sqlite) — serves the install page, boot ~90 ms.
 - WordPress (php-cli + sqlite drop-in, glibc Debian) — serves `/wp-admin/install.php`.
 - debian.erofs (77 MB, glibc) — Debian 13 / glibc 2.41 boots.
+- URL distro (`alpine-url.json`) — nano downloads `alpine.erofs` from the release URL at startup and boots it (`/etc/alpine-release` → `3.24.4`).
 
 Reference: `docs/wasm-vm.md`. Tool prerequisites: `scripts/wasm-vm-doctor.sh`
 (node, docker, erofs-utils, curl, jq). Images must be arm64 with a `/bin/sh`. Both
@@ -109,6 +111,29 @@ cold-boots, warms the server with an internal probe, and writes a snapshot there
 before serving client traffic; later runs restore from it and log
 `ready in <N> ms (restored)`, skipping gitea's startup. Delete the file to force a
 fresh capture (it is also auto-dropped on a kernel/distro change).
+
+## distro from a URL (alpine-url.json)
+
+`alpine-url.json` boots without building or fetching a distro to disk: `wasm_vm.distro`
+is an `http(s)://` URL, and nano downloads the erofs once at startup (held in memory,
+bounded 2 GiB, 5-minute timeout). Serve your own erofs from static hosting or S3 and
+point many deployments at one URL; here it is the `alpine.erofs` release asset.
+
+Replace the two `REPLACE/` paths (kernel wasm, loader bundle — still local) and the
+`vREPLACE` in the URL with the unkernel release version (it must match the kernel
+wasm's version). The version is the `version` field of the unkernel `package.json`,
+e.g. `v0.3.0-261208-e33fa0c`. Then:
+
+```
+./target/debug/nano-rs run --config examples/wasm-vm/alpine-url.json
+curl -H 'Host: alpine-url.local' http://127.0.0.1:8104/
+# 3.24.4
+# Linux unkernel ... aarch64 Linux
+```
+
+The URL is trusted operator config (same tier as a local path); nano does not
+allowlist hosts, so if app configs come from untrusted parties, allowlist distro
+hosts upstream. The download is host-side — the wasm-vm isolate has no outbound.
 
 ## Notes
 
