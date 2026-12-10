@@ -10,32 +10,7 @@ JavaScript worker, part of the default `nano` build. Operator guide:
 One Rust binary, one V8 platform, no node and no docker at run time. Each worker
 is a thread with one V8 isolate; a wasm-vm isolate holds a whole Linux guest.
 
-```
-┌─ nano process ─────────────────────────────────────────────────────────────────┐
-│                                                                                  │
-│  tokio HTTP listener ─ router (HandlerType, per hostname)                        │
-│      │                                                                           │
-│      ├─► JS WorkerPool                                                           │
-│      │     worker thread ─ V8 isolate ─ app.js fetch() handler                   │
-│      │     (JS runs directly on V8)                                              │
-│      │                                                                           │
-│      └─► WasmVmPool                                                              │
-│            worker thread (!Send, pinned for the guest's life)                    │
-│             └ V8 isolate (heap-capped)                                           │
-│                └ unkernel loader bundle ─ createKernel({ kernel, distro })       │
-│                   └ Linux-in-WASM guest  (kernel + rootfs erofs under RW overlay)│
-│                      ├ guest HTTP server      ◄── vm.fetch over vsock (ingress)  │
-│                      └ guest TCP/UDP sockets  ──► NetBackend        (egress)     │
-│                                                                                  │
-│  guest-net tokio runtime (shared, 2 threads)                                     │
-│     host TcpStream / UdpSocket  ◄── host fns ◄── NetBackend (shim JS)            │
-│     socket events  ──► drained into the owning isolate during its pump           │
-│                                                                                  │
-└── NetPolicy gate (deny-default): CIDR / hostname / preset + private-metadata ────┘
-       │  floor                                                                    
-       ▼                                                                           
-  public internet / LAN                                                            
-```
+![wasm-vm architecture: the nano process with its router, JS WorkerPool and WasmVmPool, the Linux-in-WASM guest inside a V8 isolate, the guest-net tokio runtime, and the deny-default NetPolicy gate to the network](../website/media/wasm-vm-arch.svg)
 
 Boot call path inside one wasm-vm isolate:
 

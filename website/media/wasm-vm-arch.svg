@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 660" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif" role="img" aria-label="wasm-vm architecture: where things run inside the nano process">
+  <defs>
+    <marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#34d399"/>
+    </marker>
+    <marker id="av" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#a78bfa"/>
+    </marker>
+    <marker id="as" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#64748b"/>
+    </marker>
+    <style>
+      .code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+      .t{fill:#e2e8f0}.s{fill:#94a3b8}.m{fill:#cbd5e1}
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="920" height="660" rx="16" fill="#0b1120"/>
+
+  <!-- process boundary -->
+  <rect x="14" y="14" width="892" height="566" rx="14" fill="none" stroke="#475569" stroke-width="1.5"/>
+  <text x="32" y="40" class="t" font-size="15" font-weight="700">nano process</text>
+  <text x="150" y="40" class="s" font-size="12.5">one Rust binary · one V8 platform · no node · no docker at run time</text>
+
+  <!-- router -->
+  <rect x="36" y="56" width="848" height="38" rx="8" fill="#1e293b" stroke="#334155"/>
+  <text x="460" y="80" text-anchor="middle" class="m code" font-size="13">tokio HTTP listener  →  router (HandlerType, per hostname)</text>
+  <line x1="214" y1="94" x2="214" y2="120" stroke="#64748b" stroke-width="1.5" marker-end="url(#as)"/>
+  <line x1="662" y1="94" x2="662" y2="120" stroke="#64748b" stroke-width="1.5" marker-end="url(#as)"/>
+
+  <!-- JS worker pool -->
+  <rect x="36" y="120" width="372" height="118" rx="10" fill="#1e293b" stroke="#334155"/>
+  <text x="52" y="144" class="t" font-size="14" font-weight="700">JS WorkerPool</text>
+  <text x="52" y="168" class="s code" font-size="12">worker thread · V8 isolate</text>
+  <rect x="52" y="178" width="340" height="30" rx="6" fill="#0f172a" stroke="#334155"/>
+  <text x="68" y="198" class="m code" font-size="12.5">app.js  —  fetch() handler</text>
+  <text x="52" y="226" class="s" font-size="11.5">runs your JS directly on V8 · per request</text>
+
+  <!-- wasm-vm pool -->
+  <rect x="440" y="120" width="444" height="252" rx="10" fill="#15213b" stroke="#3b82f6" stroke-width="1.3"/>
+  <text x="456" y="144" class="t" font-size="14" font-weight="700">WasmVmPool</text>
+  <rect x="456" y="152" width="412" height="26" rx="6" fill="#0f172a" stroke="#334155"/>
+  <text x="470" y="170" class="s code" font-size="11.5">worker thread (!Send, pinned for the guest's life)</text>
+
+  <!-- isolate -->
+  <rect x="456" y="184" width="412" height="176" rx="8" fill="#0f1e3d" stroke="#3b82f6"/>
+  <text x="470" y="203" class="m" font-size="12.5" font-weight="600">V8 isolate <tspan class="s" font-weight="400">(heap-capped)</tspan></text>
+  <text x="470" y="223" class="s code" font-size="11">unkernel loader bundle → createKernel({ kernel, distro })</text>
+
+  <!-- guest -->
+  <rect x="470" y="232" width="384" height="118" rx="8" fill="#0b2a52" stroke="#60a5fa"/>
+  <text x="484" y="252" class="t" font-size="12.5" font-weight="700">Linux-in-WASM guest <tspan class="s" font-weight="400">(rootfs erofs + RW overlay)</tspan></text>
+  <rect x="484" y="268" width="168" height="38" rx="6" fill="#132f57" stroke="#60a5fa"/>
+  <text x="568" y="291" text-anchor="middle" class="m code" font-size="11.5">guest HTTP server</text>
+  <rect x="672" y="268" width="168" height="38" rx="6" fill="#132f57" stroke="#60a5fa"/>
+  <text x="756" y="291" text-anchor="middle" class="m code" font-size="11.5">guest TCP/UDP sockets</text>
+  <text x="484" y="332" class="s" font-size="11">unkernel in-WASM kernel: TCP/IP, DNS, vsock, block</text>
+
+  <!-- ingress arrow into guest http server -->
+  <path d="M610 96 C610 182 568 214 568 266" fill="none" stroke="#a78bfa" stroke-width="1.8" marker-end="url(#av)"/>
+  <text x="548" y="112" text-anchor="end" class="code" fill="#a78bfa" font-size="11">vm.fetch · vsock</text>
+
+  <!-- egress arrow guest sockets -> tokio -->
+  <line x1="756" y1="306" x2="756" y2="392" stroke="#34d399" stroke-width="1.8" marker-end="url(#ar)"/>
+  <text x="766" y="378" class="code" fill="#34d399" font-size="11">connect / send</text>
+
+  <!-- events drained back -->
+  <line x1="568" y1="392" x2="568" y2="360" stroke="#64748b" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#as)"/>
+  <text x="474" y="382" class="s code" font-size="10.5">events → drained in pump</text>
+
+  <!-- tokio runtime -->
+  <rect x="440" y="392" width="444" height="48" rx="10" fill="#1e293b" stroke="#334155"/>
+  <text x="662" y="412" text-anchor="middle" class="m" font-size="12.5" font-weight="600">guest-net tokio runtime <tspan class="s" font-weight="400">(2 threads)</tspan></text>
+  <text x="662" y="430" text-anchor="middle" class="s code" font-size="11.5">host TcpStream / UdpSocket  ·  NetBackend host fns</text>
+
+  <!-- policy gate -->
+  <line x1="662" y1="440" x2="662" y2="462" stroke="#34d399" stroke-width="1.8" marker-end="url(#ar)"/>
+  <rect x="440" y="462" width="444" height="48" rx="10" fill="#3a2a06" stroke="#f59e0b"/>
+  <text x="662" y="482" text-anchor="middle" fill="#fbbf24" font-size="12.5" font-weight="700">NetPolicy — deny-default</text>
+  <text x="662" y="500" text-anchor="middle" fill="#fcd34d" font-size="11">CIDR / hostname / preset  +  private &amp; metadata floor</text>
+
+  <!-- legend -->
+  <rect x="36" y="268" width="372" height="182" rx="10" fill="#0f172a" stroke="#334155"/>
+  <text x="52" y="292" class="t" font-size="13" font-weight="700">Reading it</text>
+  <line x1="54" y1="312" x2="86" y2="312" stroke="#a78bfa" stroke-width="2" marker-end="url(#av)"/>
+  <text x="96" y="316" class="s" font-size="12">ingress — vm.fetch over vsock → guest server</text>
+  <line x1="54" y1="336" x2="86" y2="336" stroke="#34d399" stroke-width="2" marker-end="url(#ar)"/>
+  <text x="96" y="340" class="s" font-size="12">egress — guest sockets → policy gate → network</text>
+  <line x1="54" y1="360" x2="86" y2="360" stroke="#64748b" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#as)"/>
+  <text x="96" y="364" class="s" font-size="12">socket events drained into the isolate's pump</text>
+  <text x="52" y="392" class="s" font-size="11.5"><tspan class="m">JS worker:</tspan> a fetch() handler on V8, per request.</text>
+  <text x="52" y="410" class="s" font-size="11.5"><tspan class="m">wasm-vm:</tspan> a whole Linux guest per isolate, on one</text>
+  <text x="52" y="426" class="s" font-size="11.5">pinned thread — resident (server) or per request (exec).</text>
+
+  <!-- internet (outside process) -->
+  <line x1="662" y1="580" x2="662" y2="608" stroke="#34d399" stroke-width="1.8" marker-end="url(#ar)"/>
+  <text x="674" y="598" class="code" fill="#34d399" font-size="11">allow</text>
+  <rect x="440" y="608" width="444" height="40" rx="10" fill="#1e293b" stroke="#475569"/>
+  <text x="662" y="633" text-anchor="middle" class="m" font-size="12.5" font-weight="600">public internet / LAN</text>
+</svg>

@@ -3,6 +3,12 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.16.2] - 2026-12-10
+
+### Changed
+
+- **Architecture diagram is now a clean vector (SVG).** `website/media/wasm-vm-arch.svg` — a visual where-things-run diagram (nano process → router → JS WorkerPool / WasmVmPool → V8 isolate → Linux-in-WASM guest → guest-net tokio runtime → deny-default NetPolicy gate → network), with colour-coded ingress (`vm.fetch`/vsock), egress (policy-gated), and pump-drained event paths. Embedded on the website wasm-vm page and in `docs/wasm-vm-architecture.md`, replacing the ASCII rendering. Docs-only; no code change.
+
 ## [2.16.1] - 2026-12-10
 
 ### Security

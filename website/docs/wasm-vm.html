@@ -73,28 +73,7 @@
             <section class="mb-10">
                 <h2 class="text-2xl font-bold text-white mb-4">Architecture: where things run</h2>
                 <p class="text-slate-400 mb-4">One Rust binary, one V8 platform, no node and no docker at run time. Each worker is a thread with one V8 isolate; a wasm-vm isolate holds a whole Linux guest. Egress runs on a shared tokio runtime and is gated host-side by the policy, below the guest &mdash; the guest cannot bypass it.</p>
-                <div class="bg-slate-900 border border-slate-800 rounded-lg px-4 py-3 overflow-x-auto mb-4"><pre class="text-xs text-slate-300">nano process (one Rust binary, no node, no docker)
-  tokio HTTP listener &mdash; router (HandlerType, per hostname)
-      |
-      +-- JS WorkerPool
-      |     worker thread &mdash; V8 isolate &mdash; app.js fetch() handler
-      |
-      +-- WasmVmPool
-            worker thread (!Send, pinned for the guest's life)
-             +- V8 isolate (heap-capped)
-                +- unkernel loader bundle &mdash; createKernel({ kernel, distro })
-                   +- Linux-in-WASM guest (kernel + rootfs erofs under RW overlay)
-                      +- guest HTTP server      &lt;== vm.fetch over vsock (ingress)
-                      +- guest TCP/UDP sockets   ==&gt; NetBackend        (egress)
-
-  guest-net tokio runtime (shared, 2 threads)
-     host TcpStream / UdpSocket  &lt;= host fns &lt;= NetBackend (shim JS)
-     socket events  ==&gt; drained into the owning isolate during its pump
-
-  NetPolicy gate (deny-default): CIDR / hostname / preset + private-metadata floor
-     |
-     v
-  public internet / LAN</pre></div>
+                <div class="bg-slate-900 border border-slate-800 rounded-lg p-4 overflow-x-auto mb-4"><img src="../media/wasm-vm-arch.svg" alt="wasm-vm architecture: where things run inside the nano process — router, JS WorkerPool and WasmVmPool, the Linux-in-WASM guest, the guest-net tokio runtime, and the deny-default NetPolicy gate to the network" class="w-full max-w-3xl mx-auto" /></div>
 
                 <h3 class="text-lg font-semibold text-white mb-2 mt-6">Worker types compared</h3>
                 <div class="overflow-x-auto mb-4">
