@@ -206,7 +206,7 @@ restore an isolate from a baked heap blob. See
 - **CPU time limits prevent runaway scripts (50ms default)**
 - **Per-isolate memory cap: V8 heap limit + OOM termination, recycle after N requests, and soft eviction (recycle under memory pressure)**
 - **Per-tenant metrics with Prometheus export**
-- **WASM module support for compute-heavy workloads**
+- **WASM module support inside JS workers (compute-heavy); distinct from the wasm-vm worker, which boots a full Linux guest — see below**
 
 ## Security Model
 
@@ -220,11 +220,22 @@ restore an isolate from a baked heap blob. See
 
 ## wasm-vm worker
 
-A worker mode that boots an unkernel (Linux-in-WASM) guest inside a V8 isolate
+nano runs **two worker kinds**, chosen per app: the default **JS/WinterTC worker**
+(your JavaScript on V8 — see the APIs above) and the **wasm-vm worker** (a whole
+Linux guest). Pick by workload; both are in the default `nano` build. Comparison:
+`docs/wasm-vm-architecture.md`.
+
+The **wasm-vm worker** boots an unkernel (Linux-in-WASM) guest inside a V8 isolate
 and serves it over HTTP (`vm.fetch`), with an optional operator console and a
-container rootfs mounted as an erofs distro. Enables sandboxed and non-JS
-workers. Not a container runtime: no OCI CMD execution, no orchestration;
-request/response bodies are buffered. Part of the default `nano` build.
+container rootfs mounted as an erofs distro — for sandboxed and non-JS workloads.
+You supply the start command in the manifest (`command`), which runs the image's
+entrypoint; nano does not auto-run the OCI `CMD` and does no orchestration or image
+layering, and request/response bodies are buffered — so it is not a full container
+runtime.
+
+Get the rootfs three ways: a public Docker Hub / GHCR image via a **unoci URL**
+(no local docker), a **prebuilt** unkernel distro, or a **local build** from any
+arm64 image. See `docs/wasm-vm.md` → *Choosing an image source*.
 
 ![nginx container in a wasm-vm worker](website/media/wasm-vm-nginx.gif)
 
@@ -272,6 +283,14 @@ NANO_BINARY=/path/to/nano-rs node scripts/fast-compatibility-matrix.js
 
 # Comprehensive test suite
 NANO_BINARY=/path/to/nano-rs node scripts/run-tests.js
+```
+
+wasm-vm examples (boots each `examples/wasm-vm` manifest and checks it serves;
+non-destructive):
+
+```bash
+scripts/wasm-vm-examples-test.sh check --art /path/to/artifacts   # what's present
+scripts/wasm-vm-examples-test.sh run   --art /path/to/artifacts   # run them
 ```
 
 ## License

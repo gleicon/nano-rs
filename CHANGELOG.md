@@ -3,6 +3,15 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.16.5] - 2026-12-13
+
+### Changed
+
+- **Docs/site: clearer image + worker-kind story (no code change).**
+  - `docs/wasm-vm.md` gains a "Choosing an image source" decision map — public image via **unoci URL** (no local docker), **prebuilt** distro, or **local build** — and a dedicated unoci subsection. Verified live: nano downloads and boots `https://unoci.dev/v0/docker.io/library/alpine:3.20` (returns `NAME="Alpine Linux"`, aarch64). The manual-test harness (`scripts/wasm-vm-examples-test.sh`) is now surfaced in the Quickstart and the README "Running Tests".
+  - README: states plainly that nano runs **two worker kinds** (JS/WinterTC and wasm-vm, pick by workload); fixes the misleading "no OCI CMD execution" (you supply `command`, which runs the entrypoint; nano does not auto-run the OCI `CMD`); disambiguates "WASM module support" (inside JS workers) from the wasm-vm worker.
+  - Website wasm-vm page: new "Image sources" section (routes table + unoci example + test one-liner), mirroring the docs.
+
 ## [2.16.4] - 2026-12-10
 
 ### Added

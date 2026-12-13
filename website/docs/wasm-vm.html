@@ -54,8 +54,35 @@
                     <li>&bull; Optional container rootfs mounted read-only as an erofs distro.</li>
                     <li>&bull; Optional <span class="text-slate-200">snapshot restore</span> (<code class="text-slate-300">snapshot_path</code>): capture a warm guest from an internal probe before serving traffic, restore it on later boots to skip cold start.</li>
                     <li>&bull; Optional <span class="text-slate-200">guest egress</span> (<code class="text-slate-300">network</code>): deny-by-default security-group policy over real host sockets (TCP + UDP + DNS); presets, CIDR &amp; hostname rules, a private/metadata floor.</li>
-                    <li>&bull; Not a full container runtime: no image layers at run time, no orchestration; request/response bodies are buffered.</li>
+                    <li>&bull; You supply the start command in the manifest (<code class="text-slate-300">command</code>), which runs the image's entrypoint &mdash; nano does not auto-run the OCI <code class="text-slate-300">CMD</code>. Not a full container runtime: no image layers at run time, no orchestration; request/response bodies are buffered.</li>
                 </ul>
+            </section>
+
+            <section class="mb-10">
+                <h2 class="text-2xl font-bold text-white mb-4">Image sources</h2>
+                <p class="text-slate-400 mb-4">Three ways to get the rootfs the guest boots &mdash; pick by what you have. All end at a <code class="text-slate-300">kwroot</code> erofs (arm64, with <code class="text-slate-300">/bin/sh</code>); the kernel wasm and loader bundle are always supplied locally.</p>
+                <div class="overflow-x-auto mb-4">
+                    <table class="w-full text-sm text-slate-400 border border-slate-800 rounded-lg">
+                        <thead class="text-slate-300">
+                            <tr class="border-b border-slate-800">
+                                <th class="text-left px-3 py-2">You have / want</th>
+                                <th class="text-left px-3 py-2">Route</th>
+                                <th class="text-left px-3 py-2">Needs locally</th>
+                                <th class="text-left px-3 py-2"><code class="text-slate-300">wasm_vm.distro</code></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr class="border-b border-slate-800/60"><td class="px-3 py-2">A public Docker Hub / GHCR image, no tooling</td><td class="px-3 py-2 text-slate-300">unoci URL</td><td class="px-3 py-2">nothing (internet at startup)</td><td class="px-3 py-2"><code class="text-slate-300">https://unoci.dev/v0/docker.io/library/&lt;img&gt;:&lt;tag&gt;</code></td></tr>
+                            <tr class="border-b border-slate-800/60"><td class="px-3 py-2">A prebuilt unkernel distro (alpine, debian)</td><td class="px-3 py-2 text-slate-300">fetch script</td><td class="px-3 py-2"><code class="text-slate-300">curl</code></td><td class="px-3 py-2">a local <code class="text-slate-300">*.erofs</code> path</td></tr>
+                            <tr><td class="px-3 py-2">Your own / custom / offline image</td><td class="px-3 py-2 text-slate-300">build locally</td><td class="px-3 py-2"><code class="text-slate-300">docker</code> + <code class="text-slate-300">erofs-utils</code></td><td class="px-3 py-2">a local <code class="text-slate-300">*.erofs</code> path</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+                <p class="text-slate-400 mb-2"><span class="text-slate-200">Run a public image from the internet</span> (no local docker): <a href="https://unoci.dev" class="text-blue-400 hover:text-blue-300 underline" target="_blank">unoci</a> converts a public arm64 OCI image to a bootable erofs at a URL; point the distro at it and nano downloads it host-side at startup. Verified booting <code class="text-slate-300">alpine:3.20</code>.</p>
+                <div class="bg-slate-900 border border-slate-800 rounded-lg px-4 py-3 overflow-x-auto mb-4"><pre class="text-sm text-slate-300">"distro": "https://unoci.dev/v0/docker.io/library/alpine:3.20"</pre></div>
+                <p class="text-slate-400 mb-2"><span class="text-slate-200">Test the examples</span> (non-destructive &mdash; temp manifests, one background process per case):</p>
+                <div class="bg-slate-900 border border-slate-800 rounded-lg px-4 py-3 overflow-x-auto"><pre class="text-sm text-slate-300">scripts/wasm-vm-examples-test.sh check --art /path/to/artifacts   # what's present
+scripts/wasm-vm-examples-test.sh run   --art /path/to/artifacts   # run them</pre></div>
             </section>
 
             <section class="mb-10">

@@ -50,7 +50,42 @@ A wasm-vm needs two inputs, both produced at build time:
   `unkernel-up.wasm` (uniprocessor, ~11 MB), `unkernel-smp.wasm` (~12 MB), and the
   default `unkernel.wasm`. nano pumps one event loop per guest, so use the `up`
   build.
-- **Distro image** (optional) — see below.
+- **Distro image** (optional) — see [Choosing an image source](#choosing-an-image-source).
+
+### Run the examples (manual test)
+
+`scripts/wasm-vm-examples-test.sh` boots each `examples/wasm-vm` manifest against
+artifacts you point it at and checks it serves — the quickest way to confirm a
+working setup. It is non-destructive (temp manifests in a private dir, one
+background nano process per case, nothing deleted outside its temp dir).
+
+```
+# what's present (dir holds unkernel-up.wasm, the bundle, and *.erofs distros):
+scripts/wasm-vm-examples-test.sh check --art /path/to/artifacts
+
+# run all runnable examples (missing distros are skipped, not failed):
+scripts/wasm-vm-examples-test.sh run --art /path/to/artifacts
+
+# a public image over unoci (no local distro), one example:
+scripts/wasm-vm-examples-test.sh run alpine-url --art /path/to/artifacts \
+  --alpine-url https://unoci.dev/v0/docker.io/library/alpine:3.20
+```
+
+## Choosing an image source
+
+Three ways to get the rootfs the guest boots. Pick by what you have:
+
+| You have / want | Route | Needs locally | `wasm_vm.distro` value |
+|---|---|---|---|
+| A public image from Docker Hub / GHCR, no tooling | unoci URL | nothing (internet at startup) | `https://unoci.dev/v0/docker.io/library/<img>:<tag>` |
+| A prebuilt unkernel distro (alpine, debian) | fetch script | `curl` | a local `*.erofs` path |
+| Your own / custom / offline image | build locally | `docker` + `erofs-utils` | a local `*.erofs` path |
+
+All three end at a `kwroot` erofs: unoci and `build-distro-erofs.sh` run the same
+conversion (rootfs → erofs + kw init/busybox injection) — unoci server-side, the
+script locally. Images must be **arm64** with a working `/bin/sh`. The kernel wasm
+and loader bundle are always supplied locally (see Quickstart); only the distro has
+these three sources.
 
 ## Distro images
 
@@ -68,6 +103,26 @@ config (same tier as a local path); nano does not allowlist hosts, so if app
 configs come from untrusted parties, allowlist distro hosts upstream. (The fetch
 is host-side: the wasm-vm isolate has no outbound network.)
 
+### A public OCI image from the internet (unoci)
+
+[unoci](https://unoci.dev) converts a public `linux/arm64` OCI image (Docker Hub,
+GHCR) into a bootable `kwroot` erofs served at a URL — the same conversion
+`build-distro-erofs.sh` does, but server-side, so you need no local docker or
+erofs-utils. Point `wasm_vm.distro` at it:
+
+```
+"distro": "https://unoci.dev/v0/docker.io/library/alpine:3.20"
+```
+
+nano downloads that erofs host-side at startup (eager, not lazy range-read) and
+boots it. Verified: `alpine:3.20` boots and `cat /etc/os-release` returns `Alpine
+Linux` (aarch64). Caveats — a runtime dependency on unoci.dev and trust in its
+conversion for an untrusted guest: pin an immutable tag or `@sha256` digest in
+production; for a private image push a public arm64 image to GHCR and allowlist it
+on unoci, or self-host. Use `build-distro-erofs.sh` for offline/private/custom.
+
+### A prebuilt unkernel distro
+
 Prebuilt (curl, checksum-verified against the release's `distros.json`):
 
 ```
@@ -75,7 +130,7 @@ scripts/fetch-wasm-vm-distro.sh <unkernel-package-dir> alpine alpine.erofs
 scripts/fetch-wasm-vm-distro.sh <unkernel-package-dir> debian debian.erofs
 ```
 
-From your own OCI image (docker + erofs-utils):
+### Build from your own OCI image (docker + erofs-utils)
 
 ```
 scripts/build-distro-erofs.sh nginx:alpine nginx nginx.erofs
