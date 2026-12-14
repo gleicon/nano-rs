@@ -3,6 +3,17 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.16.6] - 2026-12-14
+
+### Changed
+
+- wasm-vm scripts and docs now surface the public-OCI-from-the-internet (unoci) path
+  end to end. `wasm-vm-doctor.sh` reports it as a fourth image source needing no
+  local tools. `wasm-vm-examples-test.sh` gains `--distro-url` (generic name;
+  `--alpine-url` kept as a deprecated alias) and its help shows the unoci form.
+  `docs/wasm-vm.md` and `examples/wasm-vm/README.md` use `--distro-url` and show
+  booting a Docker Hub image via unoci with no local build.
+
 ## [2.16.5] - 2026-12-13
 
 ### Changed

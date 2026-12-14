@@ -7,7 +7,9 @@
 # temporary manifests inside one private mktemp directory (removed on exit), starts
 # the nano binary in the background, curls it, and stops that single process. No
 # file is deleted outside that temp directory. The only network fetch is the
-# alpine-url example, which downloads the distro named in its manifest (or --alpine-url).
+# alpine-url example, which downloads the distro named in its manifest (or
+# --distro-url). A --distro-url pointing at unoci.dev boots a public OCI image
+# straight from the internet (no local docker, no erofs on disk).
 #
 # Usage:
 #   scripts/wasm-vm-examples-test.sh check [--art DIR ...]
@@ -25,7 +27,11 @@
 #                      debug build, then nano-rs on PATH)
 #   --kernel PATH      override the kernel wasm (default: unkernel-up.wasm in --art)
 #   --bundle PATH      override the loader bundle (default: a *bundle*.js in --art)
-#   --alpine-url URL   distro URL for the alpine-url example (overrides its manifest)
+#   --distro-url URL   distro URL for the alpine-url example (overrides its
+#                      manifest). A unoci.dev URL boots a public OCI image from
+#                      the internet, e.g.
+#                      https://unoci.dev/v0/docker.io/library/alpine:3.20
+#   --alpine-url URL   deprecated alias for --distro-url
 #   --boot-scale N     multiply every example's boot wait by N (slow machines; N>=1)
 #
 # Exit status: 0 if every requested, runnable example passed; 1 if any failed;
@@ -39,7 +45,7 @@ EXDIR="$ROOT/examples/wasm-vm"
 
 # --- the example table: NAME -> manifest, distro basename, host, port, path, boot
 #     secs, and a grep -E pattern the served body must match to pass. A distro of
-#     "URL" means the manifest's distro URL is used (see --alpine-url).
+#     "URL" means the manifest's distro URL is used (see --distro-url).
 ex_spec() {
   case "$1" in
     egress)     echo "egress.json|alpine.erofs|egress.local|8103|/|10|<(!doctype|html)" ;;
@@ -67,7 +73,8 @@ while [[ $# -gt 0 ]]; do
     --nano)       NANO_BIN="$2"; shift 2 ;;
     --kernel)     KERNEL_OVR="$2"; shift 2 ;;
     --bundle)     BUNDLE_OVR="$2"; shift 2 ;;
-    --alpine-url) ALPINE_URL="$2"; shift 2 ;;
+    --distro-url) ALPINE_URL="$2"; shift 2 ;;
+    --alpine-url) ALPINE_URL="$2"; shift 2 ;;   # deprecated alias
     --boot-scale) BOOT_SCALE="$2"; shift 2 ;;
     -h|--help)    grep '^#' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*)           echo "unknown option: $1" >&2; exit 2 ;;
@@ -170,7 +177,7 @@ for name in "${NAMES[@]}"; do
     else
       distro_val="$(jq -r '.apps[0].wasm_vm.distro' "$manifest")"
       if [[ "$distro_val" == *REPLACE* ]]; then
-        echo "[$name] SKIP (manifest distro URL has a REPLACE version; pass --alpine-url URL)"
+        echo "[$name] SKIP (manifest distro URL has a REPLACE version; pass --distro-url URL)"
         skip=$((skip+1)); continue
       fi
     fi

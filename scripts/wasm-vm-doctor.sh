@@ -78,6 +78,12 @@ else
   note "install: $INSTALL curl"
 fi
 
+echo
+echo "Public OCI image from a URL (unoci — no local tools):"
+ok "nothing — nano downloads the erofs at startup; no docker/erofs-utils needed"
+note "set wasm_vm.distro to https://unoci.dev/v0/docker.io/library/<img>:<tag>"
+note "(image must be public linux/arm64; see docs/wasm-vm.md)"
+
 if [[ $# -ge 1 ]]; then
   echo
   echo "unkernel package ($1):"

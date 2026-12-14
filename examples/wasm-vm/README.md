@@ -36,9 +36,12 @@ scripts/wasm-vm-examples-test.sh check --art /path/to/artifacts
 # run all runnable examples (missing distros are skipped, not failed):
 scripts/wasm-vm-examples-test.sh run --art /path/to/artifacts
 
-# a subset, a URL distro for alpine-url, slow-machine boot waits:
-scripts/wasm-vm-examples-test.sh run gitea wordpress --art DIR \
-  --alpine-url https://.../alpine.erofs --boot-scale 2
+# a subset, slow-machine boot waits:
+scripts/wasm-vm-examples-test.sh run gitea wordpress --art DIR --boot-scale 2
+
+# a public OCI image from the internet (unoci, no local distro):
+scripts/wasm-vm-examples-test.sh run alpine-url --art DIR \
+  --distro-url https://unoci.dev/v0/docker.io/library/alpine:3.20
 ```
 
 `--art` is repeatable (artifacts may live in several dirs) and can be set via
@@ -152,6 +155,15 @@ e.g. `v0.3.0-261208-e33fa0c`. Then:
 curl -H 'Host: alpine-url.local' http://127.0.0.1:8104/
 # 3.24.4
 # Linux unkernel ... aarch64 Linux
+```
+
+To boot a public OCI image straight from Docker Hub or GHCR with no local build,
+point the URL at [unoci](https://unoci.dev) — it converts a public `linux/arm64`
+image to a `kwroot` erofs server-side:
+
+```
+./target/debug/nano-rs run --config examples/wasm-vm/alpine-url.json   # distro set to:
+# "distro": "https://unoci.dev/v0/docker.io/library/alpine:3.20"
 ```
 
 The URL is trusted operator config (same tier as a local path); nano does not

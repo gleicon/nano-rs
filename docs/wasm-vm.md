@@ -68,7 +68,7 @@ scripts/wasm-vm-examples-test.sh run --art /path/to/artifacts
 
 # a public image over unoci (no local distro), one example:
 scripts/wasm-vm-examples-test.sh run alpine-url --art /path/to/artifacts \
-  --alpine-url https://unoci.dev/v0/docker.io/library/alpine:3.20
+  --distro-url https://unoci.dev/v0/docker.io/library/alpine:3.20
 ```
 
 ## Choosing an image source
