@@ -38,7 +38,7 @@
         <div class="max-w-4xl mx-auto">
             <div class="inline-block text-xs font-mono text-blue-400 border border-blue-500/40 bg-blue-500/10 rounded px-2 py-1 mb-4">Linux-in-WASM worker</div>
             <h1 class="text-4xl font-bold text-white mb-4">wasm-vm worker</h1>
-            <p class="text-lg text-slate-400 mb-8">Boot an unkernel (Linux-in-WASM) guest inside a V8 isolate and serve it over HTTP. A worker mode for sandboxes and non-JS workers, part of the default <code class="text-slate-300">nano</code> build.</p>
+            <p class="text-lg text-slate-400 mb-8">One of nano's two worker kinds, peer to the <a href="runtime.html" class="text-blue-400 hover:text-blue-300 underline">JS/WinterTC worker</a>: it boots an unkernel (Linux-in-WASM) guest in a V8 isolate and serves it over HTTP through <code class="text-slate-300">vm.fetch</code>. Default <code class="text-slate-300">nano</code> build; no node or docker at run time.</p>
 
             <div class="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden mb-10">
                 <video src="../media/nano-rs-boot-unkernel.mp4" controls playsinline class="w-full block"></video>

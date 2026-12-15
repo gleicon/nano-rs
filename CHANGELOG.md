@@ -3,6 +3,17 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.16.7] - 2026-12-15
+
+### Changed
+
+- wasm-vm docs and site now present the worker as a first-class peer of the
+  JS/WinterTC worker, not a side mode. Trimmed verbosity in `docs/wasm-vm.md`
+  (intro, snapshot note) and reframed the site page subtitle.
+- `wasm-vm-examples-test.sh`: collapsed the duplicate `--distro-url`/`--alpine-url`
+  case arms into one and renamed the internal `ALPINE_URL` var to `DISTRO_URL`
+  (no behavior change).
+
 ## [2.16.6] - 2026-12-14
 
 ### Changed

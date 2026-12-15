@@ -1,23 +1,23 @@
 # wasm-vm worker: running a Linux container in nano
 
-The **wasm-vm** worker boots an unkernel (Linux-in-WASM) guest inside a nano V8
-isolate and serves it over HTTP. It is part of the default `nano` build.
+nano runs two worker kinds as peers: the **JS/WinterTC** worker (your JS on V8)
+and the **wasm-vm** worker — an unkernel (Linux-in-WASM) guest in a V8 isolate,
+served over HTTP via `vm.fetch`. Both ship in the default `nano` build and run
+with no node and no docker at run time (pure Rust + V8). This doc covers wasm-vm.
 
 Architecture and internals: `docs/wasm-vm-architecture.md`. Runnable example:
 `examples/wasm-vm/`.
 
 ![nginx container booting in a wasm-vm worker](../website/media/wasm-vm-nginx.gif)
 
-Two modes, set by `wasm_vm.mode`:
+Two modes (`wasm_vm.mode`):
 
 - `exec` — each request boots a guest, runs the command, returns its output.
-- `server` — one guest stays resident per worker; each request is a single
-  `vm.fetch` into the guest's own HTTP server. Add an operator console and a
-  distro image here.
+- `server` — one resident guest per worker; each request is one `vm.fetch` into
+  the guest's HTTP server. Operator console and distro image apply here.
 
-nano boots all of this with **no node and no docker at run time** — pure Rust +
-V8. The tools below are build-time only, for producing the two inputs a wasm-vm
-needs: the loader bundle and (optionally) a distro image.
+The scripts below are build-time only — they produce the two inputs a wasm-vm
+needs: the loader bundle and (optionally) a distro image. nano itself needs neither.
 
 ## How it works
 
@@ -201,18 +201,14 @@ Notes:
   timer/`sleep`-driven jobs need far more contiguous pump than the cap allows and
   are not reliably advanced — treat the small-budget tick as "keep warm", not
   "run cron". Raising the budget trades idle CPU for more guest progress.
-- `snapshot_path` (server mode) restores the guest from a snapshot file instead of
-  cold-booting. When the file is absent, worker 0 warms the guest with an internal
-  `GET /` probe (operator traffic, before any client request) and captures a
-  baseline snapshot there — so no client/tenant request state is baked into the
-  snapshot; later boots restore from it and log `ready in <N> ms (restored)`. The
-  temp file is written `0600`, `O_NOFOLLOW`, `create_new`, then renamed.
-  The snapshot is tied to the kernel build and distro image — a mismatch (after an
-  upgrade) is rejected, the stale file is removed, and the guest cold-boots,
-  capturing a fresh one. The file is the guest's memory (tens to hundreds of MiB);
-  needs unkernel >= v0.3.0-261208.
-  The win scales with cold-start cost: large for a slow binder (a migrating app),
-  negligible for one that binds instantly (nginx).
+- `snapshot_path` (server mode) restores the guest from a snapshot instead of
+  cold-booting. If absent, worker 0 warms the guest with an internal `GET /` probe
+  (before any client request, so no tenant state is captured), snapshots it, and
+  logs `ready in <N> ms (restored)` on later boots. Written `0600`/`O_NOFOLLOW`/
+  `create_new` then renamed. Tied to the kernel build + distro: a mismatch is
+  rejected, the stale file removed, and the guest cold-boots a fresh one. File is
+  the guest's memory (tens–hundreds of MiB); needs unkernel >= v0.3.0-261208. The
+  win scales with cold-start cost — large for a slow binder, nil for nginx.
 - `network` opens guest egress; absent = **deny-all** (no outbound). See Networking.
 - `/` inside a distro is a read-only overlay — write to `/tmp`.
 

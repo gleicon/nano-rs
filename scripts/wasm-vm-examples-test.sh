@@ -64,7 +64,7 @@ CMD="${1:-}"; shift || true
 
 declare -a ART_DIRS=()
 NAMES=()
-NANO_BIN=""; KERNEL_OVR=""; BUNDLE_OVR=""; ALPINE_URL=""; BOOT_SCALE=1
+NANO_BIN=""; KERNEL_OVR=""; BUNDLE_OVR=""; DISTRO_URL=""; BOOT_SCALE=1
 [[ -n "${NANO_WASMVM_ART:-}" ]] && IFS=':' read -r -a ART_DIRS <<< "$NANO_WASMVM_ART"
 
 while [[ $# -gt 0 ]]; do
@@ -73,8 +73,7 @@ while [[ $# -gt 0 ]]; do
     --nano)       NANO_BIN="$2"; shift 2 ;;
     --kernel)     KERNEL_OVR="$2"; shift 2 ;;
     --bundle)     BUNDLE_OVR="$2"; shift 2 ;;
-    --distro-url) ALPINE_URL="$2"; shift 2 ;;
-    --alpine-url) ALPINE_URL="$2"; shift 2 ;;   # deprecated alias
+    --distro-url|--alpine-url) DISTRO_URL="$2"; shift 2 ;;   # --alpine-url deprecated
     --boot-scale) BOOT_SCALE="$2"; shift 2 ;;
     -h|--help)    grep '^#' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*)           echo "unknown option: $1" >&2; exit 2 ;;
@@ -172,8 +171,8 @@ for name in "${NAMES[@]}"; do
 
   # Resolve the distro value: a URL, or a file found in --art.
   if [[ "$distro" == "URL" ]]; then
-    if [[ -n "$ALPINE_URL" ]]; then
-      distro_val="$ALPINE_URL"
+    if [[ -n "$DISTRO_URL" ]]; then
+      distro_val="$DISTRO_URL"
     else
       distro_val="$(jq -r '.apps[0].wasm_vm.distro' "$manifest")"
       if [[ "$distro_val" == *REPLACE* ]]; then
