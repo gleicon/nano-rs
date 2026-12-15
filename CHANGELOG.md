@@ -3,6 +3,16 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.16.10] - 2026-12-15
+
+### Fixed
+
+- wasm-vm console peer-uid check no longer breaks the Linux release build.
+  `peer_uid` used `libc::getpeereid`, which the `libc` crate declares only for
+  macOS/BSD, so `x86_64-unknown-linux-gnu` failed with `E0425: cannot find
+  function getpeereid`. Linux now reads peer credentials via `SO_PEERCRED`
+  (`struct ucred`); macOS/BSD keep `getpeereid`. Same authorization semantics.
+
 ## [2.16.9] - 2026-12-15
 
 ### Fixed

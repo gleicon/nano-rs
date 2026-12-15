@@ -265,11 +265,35 @@ mod control {
     }
 
     /// Return the uid of a connected peer, for authorizing control-socket clients.
+    /// Linux carries peer credentials via `SO_PEERCRED`; macOS/BSD via `getpeereid`
+    /// (the `libc` crate only declares `getpeereid` for the BSD/macOS targets).
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn peer_uid(fd: std::os::unix::io::RawFd) -> std::io::Result<u32> {
+        let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
+        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        // SAFETY: fd is a live connected Unix-socket fd owned by the caller; cred and
+        // len are valid out-params sized for SO_PEERCRED's struct ucred.
+        let rc = unsafe {
+            libc::getsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                &mut cred as *mut libc::ucred as *mut libc::c_void,
+                &mut len,
+            )
+        };
+        if rc != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(cred.uid)
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     fn peer_uid(fd: std::os::unix::io::RawFd) -> std::io::Result<u32> {
         let mut uid: libc::uid_t = 0;
         let mut gid: libc::gid_t = 0;
         // SAFETY: fd is a live connected Unix-socket fd owned by the caller; uid/gid
-        // are valid out-params. getpeereid is available on Linux and macOS/BSD.
+        // are valid out-params. getpeereid is the macOS/BSD peer-credential call.
         let rc = unsafe { libc::getpeereid(fd, &mut uid, &mut gid) };
         if rc != 0 {
             return Err(std::io::Error::last_os_error());
