@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Quick Start - NANO Documentation</title>
-    <meta name="description" content="Get started with NANO in minutes. Simple JavaScript app, WebAssembly, and Slivers.">
+    <meta name="description" content="Get started with NANO in minutes. A JavaScript worker, a wasm-vm Linux worker, and Slivers.">
     <script src="https://cdn.tailwindcss.com"></script>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
     <style>body { font-family: 'Inter', sans-serif; } code, pre { font-family: 'JetBrains Mono', monospace; }</style>
@@ -56,8 +56,9 @@
             <section class="mb-16">
                 <div class="flex items-center gap-4 mb-6">
                     <div class="w-10 h-10 bg-blue-600 rounded-lg flex items-center justify-center text-white font-bold">1</div>
-                    <h2 class="text-2xl font-semibold text-white">Simple JavaScript App (5 min)</h2>
+                    <h2 class="text-2xl font-semibold text-white">JavaScript Worker (5 min)</h2>
                 </div>
+                <p class="text-slate-400 mb-6 ml-14">nano runs two worker kinds. First the <strong class="text-white">JavaScript / WinterTC worker</strong> &mdash; a <code class="text-slate-300">fetch</code> handler on a V8 isolate.</p>
 
                 <!-- Step 1.1 -->
                 <div class="mb-8 ml-14">
@@ -150,153 +151,74 @@ curl http://localhost:8080/json
                 </div>
             </section>
 
-            <!-- Section 2: WebAssembly App -->
+            <!-- Section 2: wasm-vm Worker (Linux) -->
             <section class="mb-16">
                 <div class="flex items-center gap-4 mb-6">
                     <div class="w-10 h-10 bg-purple-600 rounded-lg flex items-center justify-center text-white font-bold">2</div>
-                    <h2 class="text-2xl font-semibold text-white">WebAssembly App (10 min)</h2>
+                    <h2 class="text-2xl font-semibold text-white">wasm-vm Worker: a Linux container (10 min)</h2>
                 </div>
-                <p class="text-slate-400 mb-6 ml-14">Compile Rust to WASM and call it from JavaScript.</p>
+                <p class="text-slate-400 mb-6 ml-14">The second worker kind: boot a Linux guest (<a href="https://unkernel.dev" class="text-blue-400 hover:text-blue-300 underline" target="_blank">unkernel</a>, Linux-in-WASM) in a V8 isolate and serve it over HTTP via <code class="text-slate-300">vm.fetch</code>. Here it runs the public <code class="text-slate-300">nginx:alpine</code> image straight from Docker Hub through <a href="https://unoci.dev" class="text-blue-400 hover:text-blue-300 underline" target="_blank">unoci</a> &mdash; no local docker. Full guide: <a href="wasm-vm.html" class="text-blue-400 hover:text-blue-300 underline">wasm-vm</a>.</p>
 
                 <!-- Step 2.1 -->
                 <div class="mb-8 ml-14">
-                    <h3 class="text-lg font-medium text-white mb-3">Create Rust library</h3>
-                    <div class="bg-slate-900 border border-slate-800 rounded-lg overflow-hidden mb-3">
-                        <div class="bg-slate-800 px-4 py-2 text-xs text-slate-400 font-mono">wasm/Cargo.toml</div>
-                        <div class="p-4">
-                            <pre class="text-sm text-slate-300">[package]
-name = "calc"
-version = "0.1.0"
-edition = "2021"
-
-[lib]
-crate-type = ["cdylib"]
-
-[dependencies]
-wasm-bindgen = "0.2"</pre>
-                        </div>
-                    </div>
+                    <h3 class="text-lg font-medium text-white mb-3">Get the kernel wasm + loader bundle (one-time)</h3>
+                    <p class="text-slate-400 text-sm mb-3">wasm-vm needs two local inputs built from the <code class="text-slate-300">unkernel</code> npm package: the kernel wasm and a loader bundle. nano bundles neither. The distro (rootfs) comes from unoci at run time, so no docker is needed.</p>
                     <div class="bg-slate-900 border border-slate-800 rounded-lg overflow-hidden">
-                        <div class="bg-slate-800 px-4 py-2 text-xs text-slate-400 font-mono">wasm/src/lib.rs</div>
+                        <div class="bg-slate-800 px-4 py-2 text-xs text-slate-400 font-mono">Build the loader bundle; fetch the kernel wasm</div>
                         <div class="p-4">
-                            <pre class="text-sm text-slate-300">use wasm_bindgen::prelude::*;
-
-#[wasm_bindgen]
-pub fn add(a: i32, b: i32) -> i32 {
-    a + b
-}
-
-#[wasm_bindgen]
-pub fn fibonacci(n: u32) -> u64 {
-    match n {
-        0 => 0,
-        1 => 1,
-        _ => fibonacci(n - 1) + fibonacci(n - 2),
-    }
-}</pre>
+                            <pre class="text-sm text-slate-300">npm pack unkernel &amp;&amp; tar -xzf unkernel-*.tgz   <span class="text-slate-500"># -&gt; package/</span>
+scripts/build-wasm-vm-bundle.sh package unkernel.bundle.fetch.js
+<span class="text-slate-500"># download unkernel-up.wasm from the matching unkernel release</span></pre>
                         </div>
                     </div>
                 </div>
 
                 <!-- Step 2.2 -->
                 <div class="mb-8 ml-14">
-                    <h3 class="text-lg font-medium text-white mb-3">Compile</h3>
-                    <div class="bg-slate-900 border border-slate-800 rounded-lg overflow-hidden">
-                        <div class="bg-slate-800 px-4 py-2 text-xs text-slate-400 font-mono">Build WASM module</div>
-                        <div class="p-4">
-                            <pre class="text-sm text-slate-300">cd wasm
-wasm-pack build --target web --out-dir ../pkg</pre>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Step 2.3 -->
-                <div class="mb-8 ml-14">
-                    <h3 class="text-lg font-medium text-white mb-3">Create JavaScript handler</h3>
+                    <h3 class="text-lg font-medium text-white mb-3">Create nano-wasmvm.json</h3>
                     <div class="bg-slate-900 border border-slate-800 rounded-lg overflow-hidden">
                         <div class="bg-slate-800 px-4 py-2 flex justify-between items-center">
-                            <span class="text-xs text-slate-400 font-mono">wasm-app.js</span>
+                            <span class="text-xs text-slate-400 font-mono">nano-wasmvm.json</span>
                             <button id="copy3" onclick="copyCode('copy3', '#code3')" class="text-xs text-slate-400 hover:text-white transition">Copy</button>
                         </div>
                         <div class="p-4">
-                            <pre id="code3" class="text-sm text-slate-300">import wasmModule from './pkg/calc.js';
-
-let wasm;
-let initPromise;
-
-async function initWasm() {
-  wasm = await wasmModule();
-}
-
-export default {
-  async fetch(request) {
-    <span class="text-slate-500">// Initialize on first request</span>
-    if (!initPromise) {
-      initPromise = initWasm();
-    }
-    await initPromise;
-    
-    const url = new URL(request.url);
-    
-    if (url.pathname === '/add') {
-      const a = parseInt(url.searchParams.get('a') || '0');
-      const b = parseInt(url.searchParams.get('b') || '0');
-      const result = wasm.add(a, b);
-      return Response.json({ a, b, result });
-    }
-    
-    if (url.pathname === '/fib') {
-      const n = parseInt(url.searchParams.get('n') || '10');
-      const result = wasm.fibonacci(n);
-      return Response.json({ n, result });
-    }
-    
-    return new Response('Usage: /add?a=5&b=3 or /fib?n=20', {
-      headers: { 'Content-Type': 'text/plain' }
-    });
-  }
-};</pre>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Step 2.4 -->
-                <div class="mb-8 ml-14">
-                    <h3 class="text-lg font-medium text-white mb-3">Create config</h3>
-                    <div class="bg-slate-900 border border-slate-800 rounded-lg overflow-hidden">
-                        <div class="bg-slate-800 px-4 py-2 text-xs text-slate-400 font-mono">nano-wasm.json</div>
-                        <div class="p-4">
-                            <pre class="text-sm text-slate-300">{
-  "server": { "port": 8080 },
+                            <pre id="code3" class="text-sm text-slate-300">{
+  "server": { "port": 8080, "host": "127.0.0.1" },
   "apps": [{
-    "hostname": "localhost",
-    "entrypoint": "./wasm-app.js",
-    "limits": { "workers": 2, "memory_mb": 128 }
+    "hostname": "nginx.local",
+    "entrypoint": "",
+    "wasm_vm": {
+      "kernel": "/abs/unkernel-up.wasm",
+      "bundle": "/abs/unkernel.bundle.fetch.js",
+      "distro": "https://unoci.dev/v0/docker.io/library/nginx:alpine",
+      "command": "/docker-entrypoint.sh nginx -g 'daemon off;' &",
+      "mode": "server",
+      "port": 80,
+      "eager_boot": true
+    },
+    "limits": { "memory_mb": 1024, "workers": 1 }
   }]
 }</pre>
                         </div>
                     </div>
+                    <p class="text-slate-500 text-sm mt-2"><code class="text-slate-300">distro</code> takes a local <code class="text-slate-300">*.erofs</code> path or an <code class="text-slate-300">http(s)</code> URL; the unoci URL boots a public arm64 image with no local docker. <code class="text-slate-300">command</code> starts the image's workload; <code class="text-slate-300">port</code> is where it listens inside the guest.</p>
                 </div>
 
-                <!-- Step 2.5 -->
+                <!-- Step 2.3 -->
                 <div class="ml-14">
-                    <h3 class="text-lg font-medium text-white mb-3">Run</h3>
+                    <h3 class="text-lg font-medium text-white mb-3">Run and reach it</h3>
                     <div class="bg-slate-900 border border-slate-800 rounded-lg overflow-hidden mb-4">
-                        <div class="bg-slate-800 px-4 py-2 text-xs text-slate-400 font-mono">Terminal 1: Start</div>
+                        <div class="bg-slate-800 px-4 py-2 text-xs text-slate-400 font-mono">Terminal 1: Start (downloads the image, boots the guest)</div>
                         <div class="p-4">
-                            <pre class="text-sm text-slate-300">nano-rs run --config nano-wasm.json</pre>
+                            <pre class="text-sm text-slate-300">nano-rs run --config nano-wasmvm.json
+<span class="text-slate-500"># resident wasm-vm image ready in &lt;N&gt; ms (distro)</span></pre>
                         </div>
                     </div>
                     <div class="bg-slate-900 border border-slate-800 rounded-lg overflow-hidden">
-                        <div class="bg-slate-800 px-4 py-2 text-xs text-slate-400 font-mono">Terminal 2: Test WASM calls</div>
+                        <div class="bg-slate-800 px-4 py-2 text-xs text-slate-400 font-mono">Terminal 2: Test</div>
                         <div class="p-4">
-                            <pre class="text-sm text-slate-300"><span class="text-slate-500"># Add two numbers</span>
-curl "http://localhost:8080/add?a=5&b=3"
-<span class="text-green-400">{"a":5,"b":3,"result":8}</span>
-
-<span class="text-slate-500"># Calculate fibonacci</span>
-curl "http://localhost:8080/fib?n=20"
-<span class="text-green-400">{"n":20,"result":6765}</span></pre>
+                            <pre class="text-sm text-slate-300">curl -H 'Host: nginx.local' http://127.0.0.1:8080/
+<span class="text-green-400">&lt;title&gt;Welcome to nginx!&lt;/title&gt; ...</span></pre>
                         </div>
                     </div>
                 </div>

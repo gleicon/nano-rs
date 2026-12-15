@@ -3,6 +3,16 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.16.11] - 2026-12-15
+
+### Changed
+
+- Quickstart page reorganized around the two worker kinds: section 1 is the
+  JavaScript/WinterTC worker, section 2 is the wasm-vm worker (boots nginx:alpine
+  from Docker Hub via unoci, no local docker). Replaced the old "WebAssembly App"
+  section (Rust→WASM module inside a JS worker), which blurred with the wasm-vm
+  worker. Workers/logs/troubleshooting sections unchanged.
+
 ## [2.16.10] - 2026-12-15
 
 ### Fixed
