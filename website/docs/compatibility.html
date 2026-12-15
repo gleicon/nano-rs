@@ -41,9 +41,9 @@
 
             <section class="mb-12">
                 <h2 class="text-2xl font-semibold text-white mb-4">Overview</h2>
-                <p class="text-slate-400 mb-6">NANO speaks three dialects. Your code can use any combination.</p>
+                <p class="text-slate-400 mb-6">NANO speaks four JavaScript dialects. Your code can use any combination.</p>
 
-                <div class="grid md:grid-cols-3 gap-5 mb-6">
+                <div class="grid md:grid-cols-2 lg:grid-cols-4 gap-5 mb-6">
                     <div class="bg-blue-500/5 border border-blue-500/30 rounded-xl p-5">
                         <div class="text-blue-400 font-semibold text-sm mb-2">WinterTC / Cloudflare Workers</div>
                         <p class="text-xs text-slate-400 mb-3">Web-standard APIs. Drop-in replacement for Workers code. 100% of the minimum common API surface.</p>
@@ -58,6 +58,11 @@
                         <div class="text-emerald-400 font-semibold text-sm mb-2">Browser APIs + nano:kv</div>
                         <p class="text-xs text-slate-400 mb-3">localStorage shim built on nano:kv means browser-targeting code runs unmodified.</p>
                         <code class="text-xs text-emerald-400">nano:kv · openKV · localStorage shim</code>
+                    </div>
+                    <div class="bg-green-500/5 border border-green-500/30 rounded-xl p-5">
+                        <div class="text-green-400 font-semibold text-sm mb-2">Google Apps Script</div>
+                        <p class="text-xs text-slate-400 mb-3">Point an app at a <code class="text-green-400">.gs</code> file — auto-detected by extension, backed by a service account.</p>
+                        <code class="text-xs text-green-400">SpreadsheetApp · PropertiesService · Logger</code>
                     </div>
                 </div>
 
