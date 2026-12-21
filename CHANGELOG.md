@@ -3,6 +3,19 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.16.12] - 2026-12-21
+
+### Added
+
+- `make smoke`: boots the JavaScript worker (`examples/configs/kv-counter.json`),
+  curls it, and asserts the response — a one-command manual test of nano-rs with
+  zero external inputs (no npm, kernel, bundle, or hand-written config).
+- `make smoke-wasmvm`: boots the wasm-vm worker (nginx, distro via unoci so no
+  local docker), curls it, and asserts the nginx welcome page. Requires a built
+  kernel + loader bundle passed as `NANO_KERNEL` / `NANO_BUNDLE`; skips cleanly
+  when they are absent. Reuses `examples/wasm-vm/nginx.json` as the config
+  template (sed-substitutes the three paths) rather than duplicating it.
+
 ## [2.16.11] - 2026-12-15
 
 ### Changed
