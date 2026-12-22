@@ -3,6 +3,23 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.16.14] - 2026-12-21
+
+### Added
+
+- `make vm` (`scripts/smoke.sh vm`): boots a wasm-vm guest in the foreground and
+  keeps it resident, printing the console-attach command. Attach an interactive
+  root shell from a second terminal with
+  `nano-rs worker console nginx.local --write --raw` (read-only without `--write`).
+
+### Security
+
+- Bumped the pinned esbuild used by `build-wasm-vm-bundle.sh` from 0.24.2 to
+  0.25.0 to clear GHSA-67mh-4wv8-2f99 (esbuild dev-server CORS; build-time only,
+  not reachable in our bundler-only use, but fixed anyway). Bundle rebuilds and
+  boots verified. OSV scan of the other build-time npm inputs (unkernel,
+  web-streams-polyfill) is clean.
+
 ## [2.16.13] - 2026-12-21
 
 ### Changed

@@ -18,6 +18,7 @@ help:
 	@echo "  make run      - Build and run with config.json"
 	@echo "  make smoke    - Boot a JS worker, curl it, assert it works"
 	@echo "  make smoke-wasmvm - Boot the wasm-vm worker (needs kernel+bundle), curl it"
+	@echo "  make vm       - Boot a wasm-vm guest; attach a console from a 2nd terminal"
 
 build:
 	cargo build --release
@@ -142,6 +143,11 @@ smoke:
 
 smoke-wasmvm:
 	@scripts/smoke.sh wasmvm
+
+# Boot a wasm-vm guest and keep it up; attach a console from a second terminal
+# with `nano-rs worker console nginx.local --write --raw`.
+vm:
+	@scripts/smoke.sh vm
 
 # Development build (faster)
 dev:

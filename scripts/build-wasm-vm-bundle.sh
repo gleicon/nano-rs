@@ -28,7 +28,7 @@
 set -euo pipefail
 
 # Pinned so the bundle is byte-stable across runs. Bump deliberately, not drift.
-ESBUILD_VERSION="0.24.2"
+ESBUILD_VERSION="0.25.0"
 WEB_STREAMS_POLYFILL_VERSION="4.2.0"
 
 if [[ $# -lt 1 || $# -gt 2 ]]; then

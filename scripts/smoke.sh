@@ -7,6 +7,8 @@
 # Usage:
 #   scripts/smoke.sh js              boot the JS worker (zero external inputs)
 #   scripts/smoke.sh wasmvm          boot the wasm-vm worker (nginx via unoci)
+#   scripts/smoke.sh vm              boot a wasm-vm guest and keep it up so you
+#                                    can attach a console from another terminal
 #
 # The wasm-vm test needs two build artifacts that nano does not ship: the
 # unkernel kernel wasm and the loader bundle. This script provisions them
@@ -127,8 +129,32 @@ smoke_wasmvm() {
   log "SMOKE-WASMVM PASS"
 }
 
+# Boot a wasm-vm guest in the foreground and keep it resident so an operator
+# console can attach from a second terminal. Does not assert; Ctrl-C to stop.
+run_vm() {
+  ensure_bin
+  provision_wasmvm
+  local distro cfg host
+  distro="${NANO_DISTRO:-https://unoci.dev/v0/docker.io/library/nginx:alpine}"
+  host="nginx.local"
+  cfg="$(mktemp).json"
+  sed -e "s|\"kernel\": \".*\"|\"kernel\": \"$NANO_KERNEL\"|" \
+      -e "s|\"bundle\": \".*\"|\"bundle\": \"$NANO_BUNDLE\"|" \
+      -e "s|\"distro\": \".*\"|\"distro\": \"$distro\"|" \
+      "$ROOT/examples/wasm-vm/nginx.json" > "$cfg"
+  log ""
+  log "Booting guest '$host' (distro=$distro). Leave this terminal running."
+  log "In a SECOND terminal, attach the console:"
+  log "    $BIN worker console $host --write --raw"
+  log "  (read-only, no keystrokes:  $BIN worker console $host)"
+  log "  Detach with Ctrl-] ; HTTP check:  curl -H 'Host: $host' http://127.0.0.1:8100/"
+  log ""
+  exec "$BIN" run -c "$cfg"
+}
+
 case "${1:-}" in
   js)     smoke_js ;;
   wasmvm) smoke_wasmvm ;;
-  *) log "usage: $0 {js|wasmvm}"; exit 2 ;;
+  vm)     run_vm ;;
+  *) log "usage: $0 {js|wasmvm|vm}"; exit 2 ;;
 esac
