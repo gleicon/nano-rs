@@ -1,23 +1,106 @@
-# wasm-vm worker: running a Linux container in nano
+# wasm-vm worker: run a Linux container in nano
 
-nano runs two worker kinds as peers: the **JS/WinterTC** worker (your JS on V8)
-and the **wasm-vm** worker — an unkernel (Linux-in-WASM) guest in a V8 isolate,
-served over HTTP via `vm.fetch`. Both ship in the default `nano` build and run
-with no node and no docker at run time (pure Rust + V8). This doc covers wasm-vm.
+nano runs two kinds of worker as peers: the **JS/WinterTC** worker (your
+JavaScript on V8) and the **wasm-vm** worker — a real Linux kernel compiled to
+WebAssembly (unkernel), booted inside a V8 isolate and served over HTTP. Both
+ship in the default `nano` build. Neither needs node or docker at run time; nano
+is pure Rust + V8. This doc is the wasm-vm worker; internals are in
+`docs/wasm-vm-architecture.md`.
 
-Architecture and internals: `docs/wasm-vm-architecture.md`. Runnable example:
-`examples/wasm-vm/`.
+![nginx booting in a wasm-vm worker](../website/media/wasm-vm-nginx.gif)
 
-![nginx container booting in a wasm-vm worker](../website/media/wasm-vm-nginx.gif)
+## Try it in three commands
 
-Two modes (`wasm_vm.mode`):
+These Makefile targets auto-fetch the two inputs a wasm-vm needs (the unkernel
+kernel and loader bundle — see [What a wasm-vm needs](#what-a-wasm-vm-needs)) and
+cache them under `~/.cache/nano-rs`. The first run downloads ~14 MB and takes
+about a minute; later runs are seconds.
+
+```bash
+make smoke-wasmvm   # boot nginx, curl it, assert the welcome page, exit
+```
+
+That one command proves the setup end to end: it boots an `nginx:alpine` guest
+(rootfs pulled from Docker Hub via unoci — no local docker), requests it, and
+checks the response says `Welcome to nginx`.
+
+### Watch a guest and talk to it
+
+The full test is three terminals: one runs the guest, one is an HTTP client, one
+is the operator console attached to the guest.
+
+**Terminal 1** — boot a guest and leave it running:
+
+```bash
+make vm             # boots nginx.local on 127.0.0.1:8100, stays up until Ctrl-C
+```
+
+**Terminal 2** — reach the guest's nginx over HTTP, as any client would:
+
+```bash
+curl -H 'Host: nginx.local' http://127.0.0.1:8100/      # -> <title>Welcome to nginx!</title>
+```
+
+**Terminal 3** — attach the operator console to the guest to watch it and run
+commands inside it:
+
+```bash
+nano-rs worker console nginx.local --write --raw        # interactive root shell
+nano-rs worker console nginx.local                      # read-only, watch output
+```
+
+A read-only attach streams the guest's live kernel and console output:
+
+```
+OK attached to 'nginx.local' worker 0
+[    0.012] kwemu: features fp asimd aes pmull sha1 sha2 crc32 atomics ...
+[   26.690] devtmpfs: initialized
+[   26.692] NET: Registered PF_NETLINK/PF_ROUTE protocol family
+...
+```
+
+Keep the three roles in separate terminals: Ctrl-C in Terminal 1 stops the VM;
+Ctrl-] in Terminal 3 just detaches the console. See [Console](#console).
+
+**Reach it from another machine.** `make vm` binds `127.0.0.1` (loopback only),
+so nothing off-box can connect. To expose it, edit `examples/wasm-vm/nginx.json`,
+set `server.host` to `0.0.0.0`, reboot the VM, then from the other machine run
+`curl -H 'Host: nginx.local' http://<this-host-lan-ip>:8100/`. Binding `0.0.0.0`
+opens the port to everyone who can reach this machine on the network, and the
+`Host` header is routing, not authentication — only do this on a trusted network,
+and set it back to `127.0.0.1` afterward.
+
+## What a wasm-vm needs
+
+A wasm-vm worker boots from two inputs, plus an optional rootfs. `make smoke-wasmvm`
+and `make vm` fetch all of this automatically; the list below is for building your
+own. Check your build tools first with `scripts/wasm-vm-doctor.sh [unkernel-package-dir]`
+(report-only).
+
+- **Kernel wasm** — the Linux-in-WASM kernel, a release asset from the unkernel
+  repo. Three builds ship: `unkernel-up.wasm` (uniprocessor, ~11 MB),
+  `unkernel-smp.wasm`, and `unkernel.wasm`. nano drives one event loop per guest,
+  so use the **`up`** build.
+- **Loader bundle** — unkernel's JS loader (`dist/web.mjs`) flattened into one
+  self-contained script that defines `globalThis.createKernel`. Build it from the
+  unkernel npm package with a pinned esbuild:
+  `scripts/build-wasm-vm-bundle.sh <unkernel-package-dir> unkernel.bundle.fetch.js`.
+- **Distro image** (optional) — the rootfs the guest boots. Without one the guest
+  is a bare busybox shell. See [Choosing an image source](#choosing-an-image-source).
+
+Pin the kernel, bundle, and distro to the **same** unkernel version; the release
+tag (`v<package-version>`) ties them together, and mixing versions boot-fails. To
+boot every `examples/wasm-vm` manifest against artifacts you already have, use
+`scripts/wasm-vm-examples-test.sh run --art <dir>`.
+
+## Two modes
+
+Set `wasm_vm.mode`:
 
 - `exec` — each request boots a guest, runs the command, returns its output.
 - `server` — one resident guest per worker; each request is one `vm.fetch` into
-  the guest's HTTP server. Operator console and distro image apply here.
-
-The scripts below are build-time only — they produce the two inputs a wasm-vm
-needs: the loader bundle and (optionally) a distro image. nano itself needs neither.
+  the guest's HTTP server. The operator console and distro image apply here. This
+  is what `make vm` and the examples above use.
 
 ## How it works
 
@@ -27,49 +110,8 @@ the kernel wasm and distro erofs as `ArrayBuffer`s, and calls
 `createKernel({ kernel, distro })`. V8 has no event loop, so nano drives one (fire
 timers + `pump_message_loop` + microtask checkpoint) until the SDK's promises
 resolve. Each request is one `vm.fetch` into the guest's server over vsock. The
-isolate is `!Send` and lives on its worker thread for the guest's life.
-
-Full walkthrough (globals, boot script, body handling): `docs/wasm-vm-architecture.md`.
-
-## Quickstart
-
-For the full runnable walkthrough (nginx container, step by step) see
-`examples/wasm-vm/`. In short:
-
-```
-scripts/wasm-vm-doctor.sh [unkernel-package-dir]   # check build tools (report-only)
-cargo build --bin nano-rs
-```
-
-A wasm-vm needs two inputs, both produced at build time:
-
-- **Loader bundle** — `scripts/build-wasm-vm-bundle.sh <unkernel-package-dir>
-  unkernel.bundle.fetch.js` flattens unkernel's loader (`dist/web.mjs`) into one
-  IIFE with a pinned esbuild. The canonical entry is `scripts/wasm-vm-bundle-entry.mjs`.
-- **Kernel wasm** — a release asset. The release ships three builds:
-  `unkernel-up.wasm` (uniprocessor, ~11 MB), `unkernel-smp.wasm` (~12 MB), and the
-  default `unkernel.wasm`. nano pumps one event loop per guest, so use the `up`
-  build.
-- **Distro image** (optional) — see [Choosing an image source](#choosing-an-image-source).
-
-### Run the examples (manual test)
-
-`scripts/wasm-vm-examples-test.sh` boots each `examples/wasm-vm` manifest against
-artifacts you point it at and checks it serves — the quickest way to confirm a
-working setup. It is non-destructive (temp manifests in a private dir, one
-background nano process per case, nothing deleted outside its temp dir).
-
-```
-# what's present (dir holds unkernel-up.wasm, the bundle, and *.erofs distros):
-scripts/wasm-vm-examples-test.sh check --art /path/to/artifacts
-
-# run all runnable examples (missing distros are skipped, not failed):
-scripts/wasm-vm-examples-test.sh run --art /path/to/artifacts
-
-# a public image over unoci (no local distro), one example:
-scripts/wasm-vm-examples-test.sh run alpine-url --art /path/to/artifacts \
-  --distro-url https://unoci.dev/v0/docker.io/library/alpine:3.20
-```
+isolate is `!Send` and lives on its worker thread for the guest's life. Full
+walkthrough (globals, boot script, body handling): `docs/wasm-vm-architecture.md`.
 
 ## Choosing an image source
 
@@ -84,7 +126,7 @@ Three ways to get the rootfs the guest boots. Pick by what you have:
 All three end at a `kwroot` erofs: unoci and `build-distro-erofs.sh` run the same
 conversion (rootfs → erofs + kw init/busybox injection) — unoci server-side, the
 script locally. Images must be **arm64** with a working `/bin/sh`. The kernel wasm
-and loader bundle are always supplied locally (see Quickstart); only the distro has
+and loader bundle are always supplied locally (see What a wasm-vm needs); only the distro has
 these three sources.
 
 ## Distro images
