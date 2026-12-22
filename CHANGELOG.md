@@ -3,6 +3,19 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.16.15] - 2026-12-21
+
+### Security
+
+- `cargo update` to pull patched point releases; `cargo audit` drops from 26
+  advisories to 4. Cleared: all of quinn-proto/quinn-udp (QUIC), rustls /
+  rustls-webpki / webpki-roots (TLS), serde_json, url, tokio, rustix, and the
+  zstd stack (zstd-safe 7.2.4 → 7.4.2, etc.). Release build and smoke test pass.
+- Remaining 4 need major bumps or have no upstream fix, tracked for a follow-up:
+  rsa RUSTSEC-2023-0071 (Marvin timing attack, no fixed release), crypto-bigint
+  RUSTSEC-2026-0387, chrono RUSTSEC-2026-0543, quick-xml RUSTSEC-2026-0194/0195.
+  (`paste` yanked is a warning, not a vuln.)
+
 ## [2.16.14] - 2026-12-21
 
 ### Added
