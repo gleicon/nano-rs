@@ -132,44 +132,16 @@ doc:
 run: build
 	./target/release/$(BINARY) --config $(CONFIG)
 
-# Smoke test: boot a JS worker, hit it, assert, clean up. Zero external inputs.
-smoke: build
-	@echo "Booting JS worker (examples/configs/kv-counter.json)..."
-	@./target/release/$(BINARY) run -c examples/configs/kv-counter.json >/tmp/nano-smoke.log 2>&1 & \
-	pid=$$!; \
-	trap "kill $$pid 2>/dev/null" EXIT; \
-	for i in 1 2 3 4 5 6 7 8 9 10; do \
-	  curl -sf http://localhost:8080/ >/dev/null 2>&1 && break; \
-	  sleep 0.5; \
-	done; \
-	out=$$(curl -sf http://localhost:8080/); \
-	echo "GET / -> $$out"; \
-	case "$$out" in *'"hits":'*) echo "SMOKE PASS";; *) echo "SMOKE FAIL (see /tmp/nano-smoke.log)"; exit 1;; esac
+# Manual smoke tests. Logic lives in scripts/smoke.sh to keep this file thin.
+# smoke: JS worker, zero external inputs.
+# smoke-wasmvm: wasm-vm worker (nginx via unoci); auto-provisions the unkernel
+#   kernel+bundle on first run (cached under ~/.cache/nano-rs). Override with
+#   NANO_KERNEL / NANO_BUNDLE / NANO_DISTRO.
+smoke:
+	@scripts/smoke.sh js
 
-# Smoke test the wasm-vm worker. Needs a built kernel+bundle (see docs/wasm-vm.md);
-# skips cleanly if they are absent. Distro defaults to nginx via unoci (no docker).
-#   NANO_KERNEL=/abs/unkernel-up.wasm NANO_BUNDLE=/abs/unkernel.bundle.fetch.js make smoke-wasmvm
-smoke-wasmvm: build
-	@if [ -z "$$NANO_KERNEL" ] || [ -z "$$NANO_BUNDLE" ]; then \
-	  echo "SKIP smoke-wasmvm: set NANO_KERNEL and NANO_BUNDLE (build per docs/wasm-vm.md)"; exit 0; fi; \
-	if [ ! -f "$$NANO_KERNEL" ] || [ ! -f "$$NANO_BUNDLE" ]; then \
-	  echo "SKIP smoke-wasmvm: NANO_KERNEL or NANO_BUNDLE is not a file"; exit 0; fi; \
-	distro=$${NANO_DISTRO:-https://unoci.dev/v0/docker.io/library/nginx:alpine}; \
-	cfg=/tmp/nano-smoke-wasmvm.json; \
-	sed -e "s|\"kernel\": \".*\"|\"kernel\": \"$$NANO_KERNEL\"|" \
-	    -e "s|\"bundle\": \".*\"|\"bundle\": \"$$NANO_BUNDLE\"|" \
-	    -e "s|\"distro\": \".*\"|\"distro\": \"$$distro\"|" \
-	    examples/wasm-vm/nginx.json > $$cfg; \
-	echo "Booting wasm-vm worker (nginx, distro=$$distro)..."; \
-	./target/release/$(BINARY) run -c $$cfg >/tmp/nano-smoke-wasmvm.log 2>&1 & \
-	pid=$$!; \
-	trap "kill $$pid 2>/dev/null" EXIT; \
-	for i in $$(seq 1 120); do \
-	  curl -sf -H 'Host: nginx.local' http://127.0.0.1:8100/ >/dev/null 2>&1 && break; \
-	  sleep 1; \
-	done; \
-	out=$$(curl -sf -H 'Host: nginx.local' http://127.0.0.1:8100/); \
-	case "$$out" in *"Welcome to nginx"*) echo "SMOKE-WASMVM PASS";; *) echo "SMOKE-WASMVM FAIL (see /tmp/nano-smoke-wasmvm.log)"; exit 1;; esac
+smoke-wasmvm:
+	@scripts/smoke.sh wasmvm
 
 # Development build (faster)
 dev:

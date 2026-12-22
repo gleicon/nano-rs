@@ -3,6 +3,19 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.16.13] - 2026-12-21
+
+### Changed
+
+- Smoke-test logic moved out of the Makefile into `scripts/smoke.sh`; `make smoke`
+  and `make smoke-wasmvm` are now one-line wrappers. `make smoke-wasmvm` no longer
+  requires `NANO_KERNEL`/`NANO_BUNDLE` to be set by hand: it auto-provisions the
+  unkernel kernel wasm (downloaded from the GitHub release) and loader bundle
+  (built from the npm package), both pinned to the same version, cached under
+  `~/.cache/nano-rs/wasm-vm` and reused on later runs. `NANO_KERNEL` / `NANO_BUNDLE`
+  / `NANO_DISTRO` still override. End-to-end run (nginx via unoci) verified: ~62 s
+  cold, serves the nginx welcome page.
+
 ## [2.16.12] - 2026-12-21
 
 ### Added
