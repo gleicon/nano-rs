@@ -32,7 +32,8 @@ fn load_fixture(name: &str) -> String {
 fn create_temp_js_file(fixture_name: &str) -> std::path::PathBuf {
     let code = load_fixture(fixture_name);
     let temp_dir = std::env::temp_dir();
-    let file_name = format!("test_{}.js", fixture_name);
+    // Unique per call: tests run in parallel and must not overwrite each other.
+    let file_name = format!("test_{}_{}.js", fixture_name, uuid::Uuid::new_v4());
     let js_path = temp_dir.join(&file_name);
     std::fs::write(&js_path, code).expect("Failed to write test JS file");
     js_path
