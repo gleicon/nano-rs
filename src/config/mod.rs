@@ -442,18 +442,18 @@ pub fn validate_config(
         for problem in outbound.problems() {
             errors.add(problem);
         }
-        for name in outbound.secrets.keys() {
-            if config.env_vars.contains_key(name) {
-                errors.add(format!("'{name}' is in both env_vars and outbound.secrets"));
+        if let (Some(vault), Some(disk)) = (&outbound.vault, &config.vfs_disk) {
+            if vault.starts_with(&disk.base_path) {
+                errors.add("outbound.vault is inside vfs_disk.base_path, where the app can read it");
             }
         }
         if let Some(ref wasm_vm) = config.wasm_vm {
             if wasm_vm.network.is_some() {
                 errors.add("set `outbound` or `wasm_vm.network`, not both");
             }
-            if wasm_vm.snapshot_path.is_some() && !outbound.secrets.is_empty() {
+            if wasm_vm.snapshot_path.is_some() && outbound.vault.is_some() {
                 // A snapshot would freeze placeholders that change on every start.
-                errors.add("wasm_vm.snapshot_path cannot be combined with outbound.secrets");
+                errors.add("wasm_vm.snapshot_path cannot be combined with outbound.vault");
             }
         }
     }
@@ -597,6 +597,14 @@ pub fn validate_nano_config(
         }
     }
 
+    // A vault belongs to one app.
+    let mut vaults = std::collections::HashSet::new();
+    for vault in config.apps.iter().filter_map(|a| a.outbound.as_ref()?.vault.as_ref()) {
+        if !vaults.insert(vault) {
+            errors.add(format!("two apps use the vault {}", vault.display()));
+        }
+    }
+
     // Validate each app
     for (i, app) in config.apps.iter().enumerate() {
         match validate_config(app, base_path) {
@@ -721,6 +729,22 @@ mod tests {
     fn test_config_validation_empty() {
         let config = NanoConfig::new();
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn a_vault_serves_one_app_and_stays_out_of_its_files() {
+        let app = |host: &str, vault: &str| {
+            serde_json::json!({"hostname": host, "entrypoint": "a.js", "vfs_backend": "disk",
+                "vfs_disk": {"base_path": "/srv/app"}, "outbound": {"vault": vault}})
+        };
+        let errors = |apps: Vec<serde_json::Value>| {
+            let config = serde_json::from_value(serde_json::json!({ "apps": apps })).unwrap();
+            validate_nano_config(&config, None).map_or_else(|e| e.errors.join("\n"), |_| String::new())
+        };
+        assert_eq!(errors(vec![app("a.test", "/v/a.json"), app("b.test", "/v/b.json")]), "");
+        assert!(errors(vec![app("a.test", "/v/a.json"), app("b.test", "/v/a.json")]).contains("two apps"));
+        assert!(errors(vec![app("a.test", "a.json")]).contains("absolute"));
+        assert!(errors(vec![app("a.test", "/srv/app/v.json")]).contains("inside"));
     }
 
     #[test]

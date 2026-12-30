@@ -4,36 +4,34 @@
 //! ```json
 //! "outbound": {
 //!   "allow": ["api.github.com", "db.example.com:5432"],
-//!   "secrets": {
-//!     "GITHUB_TOKEN": { "host": "api.github.com", "env": "NANO_GITHUB_TOKEN" }
-//!   }
+//!   "vault": "/etc/nano/vaults/agent.json"
 //! }
 //! ```
 //!
 //! - An `allow` entry is `host[:port]`; no port means 443. `udp://host:port` is
 //!   for wasm-vm guests. `"*"` allows any public host. A literal IP is the only
 //!   way to reach a private address, and link-local is always refused.
-//! - A secret belongs to one host, which it also allows. Tenant code sees a
-//!   random placeholder in `Nano.env.GITHUB_TOKEN` and uses it like the real
-//!   token. nano swaps in the real value while sending, in headers only, over
-//!   HTTPS, to that host only. A placeholder headed anywhere else is refused and
-//!   logged: it means something tried to leak a credential.
+//! - A vault holds all of one app's secrets and belongs to that app alone (see
+//!   [`vault`]). Each secret names the one host it may go to, which it also allows.
+//!   Tenant code sees a random placeholder in `Nano.env.GITHUB_TOKEN` and uses it
+//!   like the real token. nano swaps in the real value while sending, in headers
+//!   only, over HTTPS, to that host only. A placeholder headed anywhere else is
+//!   refused and logged: it means something tried to leak a credential.
 
 pub mod addr;
 mod send;
+mod vault;
 
 pub(crate) use send::resolve_public;
 pub use send::{client, send, OutboundRequest, OutboundResponse, RedirectMode, BODY_BYTES_MAX};
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use std::net::IpAddr;
+use std::path::PathBuf;
 use zeroize::Zeroizing;
 
 const HTTPS_PORT: u16 = 443;
-/// Shorter values would match ordinary text when responses are scrubbed.
-const SECRET_LEN_MIN: usize = 8;
 const PLACEHOLDER_PREFIX: &str = "nano-secret-";
 
 /// The `outbound` section of an app's configuration.
@@ -42,23 +40,9 @@ const PLACEHOLDER_PREFIX: &str = "nano-secret-";
 pub struct OutboundConfig {
     #[serde(default)]
     pub allow: Vec<String>,
+    /// Absolute path of this app's vault.
     #[serde(default)]
-    pub secrets: BTreeMap<String, SecretConfig>,
-}
-
-/// Where a secret lives and the one host it may be sent to. The value itself
-/// cannot be written in the config.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SecretConfig {
-    /// `host[:port]`.
-    pub host: String,
-    /// Environment variable of the nano process that holds the value.
-    #[serde(default)]
-    pub env: Option<String>,
-    /// File that holds the value; a trailing newline is ignored.
-    #[serde(default)]
-    pub file: Option<String>,
+    pub vault: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -277,15 +261,13 @@ impl OutboundConfig {
                 out.push(format!("outbound.allow: {e}"));
             }
         }
-        for (name, secret) in &self.secrets {
-            if let Err(e) = secret.check(name) {
-                out.push(format!("outbound.secrets.{name}: {e}"));
-            }
+        if self.vault.as_ref().is_some_and(|path| !path.is_absolute()) {
+            out.push("outbound.vault must be an absolute path".to_string());
         }
         out
     }
 
-    /// Load the secrets and build the policy. Fails if any secret is missing.
+    /// Open the vault and build the policy. Fails if any part of it is unusable.
     pub fn resolve(&self, app: &str) -> Result<Outbound> {
         let mut allow = self
             .allow
@@ -293,54 +275,15 @@ impl OutboundConfig {
             .map(|entry| Target::parse(entry))
             .collect::<Result<Vec<_>>>()?;
         let mut secrets = Vec::new();
-        for (name, config) in &self.secrets {
-            let (host, port) = config.check(name).with_context(|| format!("secret {name}"))?;
-            let value = config.load().with_context(|| format!("secret {name}"))?;
+        let loaded = match &self.vault {
+            Some(path) => vault::open(path, app).with_context(|| path.display().to_string())?,
+            None => Vec::new(),
+        };
+        for vault::Loaded { name, host, port, value } in loaded {
             allow.push(Target { proto: Proto::Tcp, host: Host::Name(host.clone()), port });
-            secrets.push(Secret {
-                name: name.clone(),
-                host,
-                port,
-                value,
-                placeholder: new_placeholder()?,
-            });
+            secrets.push(Secret { name, host, port, value, placeholder: new_placeholder()? });
         }
         Ok(Outbound { app: app.to_string(), allow, secrets })
-    }
-}
-
-impl SecretConfig {
-    fn check(&self, name: &str) -> Result<(String, u16)> {
-        let mut chars = name.chars();
-        let head_ok = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
-        if !head_ok || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            bail!("the name must look like an environment variable");
-        }
-        if self.env.is_some() == self.file.is_some() {
-            bail!("set exactly one of `env` or `file`");
-        }
-        match Target::parse(&self.host)? {
-            Target { proto: Proto::Tcp, host: Host::Name(host), port } => Ok((host, port)),
-            _ => bail!("`host` must be one host name"),
-        }
-    }
-
-    fn load(&self) -> Result<Zeroizing<String>> {
-        let raw = Zeroizing::new(match (&self.env, &self.file) {
-            (Some(var), _) => std::env::var(var).map_err(|_| anyhow!("${var} is not set"))?,
-            (_, Some(path)) => {
-                std::fs::read_to_string(path).with_context(|| format!("reading {path}"))?
-            }
-            _ => bail!("no source"),
-        });
-        let value = Zeroizing::new(raw.trim_end_matches(['\r', '\n']).to_string());
-        if value.len() < SECRET_LEN_MIN {
-            bail!("the value is shorter than {SECRET_LEN_MIN} characters");
-        }
-        if !value.bytes().all(|b| (0x20..0x7f).contains(&b)) {
-            bail!("the value has characters that cannot go in an HTTP header");
-        }
-        Ok(value)
     }
 }
 
@@ -424,40 +367,24 @@ mod tests {
     }
 
     #[test]
-    fn secrets_need_one_source_a_host_and_a_usable_value() {
-        let secret = |host: &str, env: Option<&str>, file: Option<&str>| SecretConfig {
-            host: host.into(),
-            env: env.map(Into::into),
-            file: file.map(Into::into),
-        };
-        assert!(secret("a.test", None, None).check("K").is_err());
-        assert!(secret("a.test", Some("X"), Some("/x")).check("K").is_err());
-        assert!(secret("*", Some("X"), None).check("K").is_err());
-        assert!(secret("10.0.0.1", Some("X"), None).check("K").is_err());
-        assert!(secret("a.test", Some("X"), None).check("bad name; rm").is_err());
-        assert!(secret("a.test", Some("NANO_TEST_UNSET_VAR"), None).load().is_err());
-
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("s");
-        std::fs::write(&path, "short\n").unwrap();
-        assert!(secret("a.test", None, path.to_str()).load().is_err());
-        std::fs::write(&path, "long enough\r\nInjected: 1").unwrap();
-        assert!(secret("a.test", None, path.to_str()).load().is_err());
-        std::fs::write(&path, "long-enough-value\n").unwrap();
-        assert_eq!(*secret("a.test", None, path.to_str()).load().unwrap(), "long-enough-value");
-    }
-
-    #[test]
     fn debug_output_never_contains_the_value() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("s");
-        std::fs::write(&path, "super-secret-value").unwrap();
-        let config: OutboundConfig = serde_json::from_value(serde_json::json!({
-            "secrets": {"K": {"host": "a.test", "file": path}}
-        }))
-        .unwrap();
+        let path = test_vault(dir.path(), "t", "a.test", "super-secret-value");
+        let config = OutboundConfig { allow: Vec::new(), vault: Some(path) };
         let p = config.resolve("t").unwrap();
-        assert!(!format!("{p:?}").contains("super-secret-value"));
+        assert!(!format!("{p:?} {config:?}").contains("super-secret-value"));
         assert!(p.check(&url("https://a.test/")).is_ok(), "a secret allows its host");
+        assert!(config.resolve("someone-else").is_err());
     }
+}
+
+/// Write a private vault with one secret, `KEY`.
+#[cfg(test)]
+pub(crate) fn test_vault(dir: &std::path::Path, app: &str, host: &str, value: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("vault.json");
+    let text = serde_json::json!({"app": app, "secrets": {"KEY": {"host": host, "value": value}}});
+    std::fs::write(&path, text.to_string()).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    path
 }

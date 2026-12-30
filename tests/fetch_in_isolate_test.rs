@@ -61,10 +61,11 @@ async fn run(code: &str, outbound: Outbound) -> Vec<u8> {
 fn policy(allow: &[String]) -> Outbound {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("s");
-    std::fs::write(&file, "real-credential-0123456789").unwrap();
+    std::fs::write(&file, serde_json::json!({"app": "tenant.test", "secrets": {"API_KEY": {"host": "api.example.com", "value": "real-credential-0123456789"}}}).to_string()).unwrap();
+    std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
     let config: OutboundConfig = serde_json::from_value(serde_json::json!({
         "allow": allow,
-        "secrets": { "API_KEY": { "host": "api.example.com", "file": file } }
+        "vault": file
     }))
     .unwrap();
     config.resolve("tenant.test").unwrap()

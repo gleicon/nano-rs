@@ -634,14 +634,10 @@ mod tests {
 
     fn arm(allow: &[String], secret_host: Option<String>) -> String {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("s");
-        std::fs::write(&file, "real-credential-0123456789").unwrap();
-        let secrets = match secret_host {
-            Some(host) => serde_json::json!({ "KEY": { "host": host, "file": file } }),
-            None => serde_json::json!({}),
-        };
-        let config: OutboundConfig =
-            serde_json::from_value(serde_json::json!({ "allow": allow, "secrets": secrets })).unwrap();
+        let vault = secret_host.map(|host| {
+            crate::outbound::test_vault(dir.path(), "guest.test", &host, "real-credential-0123456789")
+        });
+        let config = OutboundConfig { allow: allow.to_vec(), vault };
         let outbound = config.resolve("guest.test").unwrap();
         let mark = outbound.placeholders().next().map(|p| p.1.to_string()).unwrap_or_default();
         init_worker(NetPolicy::from_outbound(Arc::new(outbound)));

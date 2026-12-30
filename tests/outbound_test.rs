@@ -107,10 +107,11 @@ fn tls(names: &[&str]) -> (tokio_rustls::TlsAcceptor, reqwest::Certificate) {
 fn policy(port: u16, other_port: u16) -> Outbound {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("secret");
-    std::fs::write(&file, format!("{REAL}\n")).unwrap();
+    std::fs::write(&file, serde_json::json!({"app": "tenant.test", "secrets": {"API_KEY": {"host": format!("api.test:{port}"), "value": REAL}}}).to_string()).unwrap();
+    std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
     let config: OutboundConfig = serde_json::from_value(serde_json::json!({
         "allow": [format!("other.test:{other_port}")],
-        "secrets": { "API_KEY": { "host": format!("api.test:{port}"), "file": file } }
+        "vault": file
     }))
     .unwrap();
     config.resolve("tenant.test").unwrap()

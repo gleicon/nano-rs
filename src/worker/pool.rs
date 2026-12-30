@@ -321,7 +321,9 @@ impl WorkerPool {
 
         let mut env_vars = env_vars;
         for (name, placeholder) in outbound.placeholders() {
-            env_vars.insert(name.to_string(), placeholder.to_string());
+            if env_vars.insert(name.to_string(), placeholder.to_string()).is_some() {
+                warn!("{hostname}: '{name}' is in env_vars and in the vault; the vault wins");
+            }
         }
 
         if !crate::v8::is_initialized() {

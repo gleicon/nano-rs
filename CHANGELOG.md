@@ -3,7 +3,7 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.17.0] - 2026-12-29
 
 ### Security
 
@@ -32,8 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `outbound`: one allow list for JS and wasm-vm apps, and secrets that tenant code
-  can use but never read. See `docs/OUTBOUND.md`.
+- `outbound`: one allow list for JS and wasm-vm apps, and one vault per app whose
+  secrets tenant code can use but never read. See `docs/OUTBOUND.md`. The vault
+  file format may still change before 3.0.
 
 ### Changed
 

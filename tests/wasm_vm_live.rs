@@ -231,9 +231,10 @@ fn guest_outbound_policy_and_interception() {
     };
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("s");
-    std::fs::write(&file, "real-credential-0123456789").unwrap();
+    std::fs::write(&file, serde_json::json!({"app": "guest.test", "secrets": {"API_KEY": {"host": "api.nano-test.invalid", "value": "real-credential-0123456789"}}}).to_string()).unwrap();
+    std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
     let config: nano::outbound::OutboundConfig = serde_json::from_value(serde_json::json!({
-        "secrets": { "API_KEY": { "host": "api.nano-test.invalid", "file": file } }
+        "vault": file
     }))
     .unwrap();
     let outbound = std::sync::Arc::new(config.resolve("guest.test").unwrap());
