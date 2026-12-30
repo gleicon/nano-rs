@@ -15,6 +15,14 @@ use std::sync::Arc;
 use crate::config::AppConfig;
 use crate::sliver::UnpackedSliver;
 
+/// Canonical hostname key. Hostnames are case-insensitive, and the worker pool map
+/// keys on the lowercased host (`worker::queue::canonical_hostname`); the registry
+/// must agree or a mixed-case host would miss its config and fall open. One place,
+/// one rule: lowercase.
+fn normalize(hostname: &str) -> String {
+    hostname.to_lowercase()
+}
+
 /// A registry shared live between the data plane (reads per request) and the admin
 /// API (writes). A `std::sync::RwLock`, not a tokio one, so a reader can take the
 /// lock, clone the small `AppConfig` it needs, and drop the guard — all in a sync
@@ -41,10 +49,10 @@ impl AppRegistry {
     /// Create a new registry from a map of apps
     pub fn new(apps: HashMap<String, AppConfig>) -> Self {
         Self {
-            apps: Arc::new(apps),
+            apps: Arc::new(apps.into_iter().map(|(k, v)| (normalize(&k), v)).collect()),
             sliver_data: Arc::new(HashMap::new()),
             versions: Arc::new(HashMap::new()),
-            next_version: 0,
+            next_version: 1,
         }
     }
 
@@ -59,7 +67,7 @@ impl AppRegistry {
         let apps: HashMap<String, AppConfig> = config
             .apps
             .into_iter()
-            .map(|app| (app.hostname.clone(), app))
+            .map(|app| (normalize(&app.hostname), app))
             .collect();
         Self::new(apps)
     }
@@ -72,10 +80,15 @@ impl AppRegistry {
         sliver_data: HashMap<String, UnpackedSliver>,
     ) -> Self {
         Self {
-            apps: Arc::new(apps),
-            sliver_data: Arc::new(sliver_data),
+            apps: Arc::new(apps.into_iter().map(|(k, v)| (normalize(&k), v)).collect()),
+            sliver_data: Arc::new(
+                sliver_data
+                    .into_iter()
+                    .map(|(k, v)| (normalize(&k), v))
+                    .collect(),
+            ),
             versions: Arc::new(HashMap::new()),
-            next_version: 0,
+            next_version: 1,
         }
     }
 
@@ -128,9 +141,10 @@ impl AppRegistry {
         let apps = Arc::make_mut(&mut self.apps);
         let sliver_data_map = Arc::make_mut(&mut self.sliver_data);
 
-        // Store app config and sliver data
-        apps.insert(hostname.clone(), app_config);
-        sliver_data_map.insert(hostname.clone(), unpacked);
+        // Store app config and sliver data under the canonical (lowercased) key.
+        let key = normalize(&hostname);
+        apps.insert(key.clone(), app_config);
+        sliver_data_map.insert(key, unpacked);
 
         tracing::info!(
             "Registered sliver-based app '{}' from {}",
@@ -145,22 +159,22 @@ impl AppRegistry {
     ///
     /// Returns the unpacked sliver data if this is a sliver-based app.
     pub fn get_sliver_data(&self, hostname: &str) -> Option<UnpackedSliver> {
-        self.sliver_data.get(hostname).cloned()
+        self.sliver_data.get(&normalize(hostname)).cloned()
     }
 
     /// Check if an app is sliver-based
     pub fn is_sliver_app(&self, hostname: &str) -> bool {
-        self.sliver_data.contains_key(hostname)
+        self.sliver_data.contains_key(&normalize(hostname))
     }
 
     /// Get application configuration by hostname
     pub fn get(&self, hostname: &str) -> Option<AppConfig> {
-        self.apps.get(hostname).cloned()
+        self.apps.get(&normalize(hostname)).cloned()
     }
 
     /// Check if hostname is registered
     pub fn contains(&self, hostname: &str) -> bool {
-        self.apps.contains_key(hostname)
+        self.apps.contains_key(&normalize(hostname))
     }
 
     /// Get all registered hostnames
@@ -177,14 +191,17 @@ impl AppRegistry {
     /// mutator (the startup set and config-file apps are all 0). A worker pool stores
     /// the version it was built from and rebuilds when this changes.
     pub fn config_version(&self, hostname: &str) -> u64 {
-        self.versions.get(hostname).copied().unwrap_or(0)
+        self.versions.get(&normalize(hostname)).copied().unwrap_or(0)
     }
 
-    /// Stamp `hostname` with the next version. Copy-on-write, like the maps.
-    fn bump_version(&mut self, hostname: &str) {
+    /// Stamp `hostname` (already normalized) with the next version. Copy-on-write,
+    /// like the maps. `next_version` starts at 1, so a written config is never the
+    /// "absent" version 0 — a pool built for a never-written host (version 0) is
+    /// rebuilt as soon as the host is first written.
+    fn bump_version(&mut self, key: &str) {
         let v = self.next_version;
-        self.next_version = self.next_version.wrapping_add(1);
-        Arc::make_mut(&mut self.versions).insert(hostname.to_string(), v);
+        self.next_version = self.next_version.wrapping_add(1).max(1);
+        Arc::make_mut(&mut self.versions).insert(key.to_string(), v);
     }
 
     /// Add or replace an app's configuration and bump its version. Used by the admin
@@ -192,18 +209,19 @@ impl AppRegistry {
     /// effect: a new app's pool is built from this on first request, and an updated
     /// app's warm pool is rebuilt because its version changed.
     pub fn insert_app(&mut self, config: AppConfig) {
-        let hostname = config.hostname.clone();
-        Arc::make_mut(&mut self.apps).insert(hostname.clone(), config);
-        self.bump_version(&hostname);
+        let key = normalize(&config.hostname);
+        Arc::make_mut(&mut self.apps).insert(key.clone(), config);
+        self.bump_version(&key);
     }
 
     /// Remove an app's configuration. Returns whether it was present. Bumps the
     /// version so a warm pool stops being served from (the route is removed too).
     pub fn remove_app(&mut self, hostname: &str) -> bool {
-        let removed = Arc::make_mut(&mut self.apps).remove(hostname).is_some();
+        let key = normalize(hostname);
+        let removed = Arc::make_mut(&mut self.apps).remove(&key).is_some();
         if removed {
-            Arc::make_mut(&mut self.sliver_data).remove(hostname);
-            self.bump_version(hostname);
+            Arc::make_mut(&mut self.sliver_data).remove(&key);
+            self.bump_version(&key);
         }
         removed
     }
@@ -315,6 +333,18 @@ mod tests {
         assert!(registry.config_version("app1") > v2);
         // Removing again is a no-op.
         assert!(!registry.remove_app("app1"));
+    }
+
+    #[test]
+    fn lookups_are_case_insensitive() {
+        let mut registry = AppRegistry::default();
+        registry.insert_app(create_test_config("API.Example.COM"));
+        // Any case resolves to the same entry (matches worker::canonical_hostname).
+        assert!(registry.contains("api.example.com"));
+        assert!(registry.get("API.EXAMPLE.COM").is_some());
+        assert!(registry.config_version("api.example.com") > 0);
+        assert!(registry.remove_app("Api.Example.Com"));
+        assert!(!registry.contains("api.example.com"));
     }
 
     #[test]

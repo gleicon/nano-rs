@@ -31,6 +31,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `GET /admin/apps` no longer reports empty `env_vars` and default `limits` for every
   app regardless of configuration.
 
+### Hardening
+
+- Hostnames are normalized (lowercased) in one place across the registry, router and
+  pool map, so a mixed-case host cannot miss its config and fall open, nor be used to
+  force a pool rebuild. A routed host with no config now fails closed (deny all
+  outbound) instead of defaulting to any-public.
+- A warm pool's teardown on config change is detached from the shared WorkQueue lock,
+  so rebuilding one app cannot stall other tenants' dispatch while worker threads join.
+- `create` performs its duplicate check and insert under one registry write lock
+  (no check-then-insert race), and admin handlers lowercase the hostname at entry.
+
 ## [2.17.1] - 2026-12-30
 
 ### Security advisory

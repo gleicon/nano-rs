@@ -453,10 +453,12 @@ impl WorkQueue {
         let key = canonical_hostname(hostname);
 
         // Resolve the app's config (cloned) and its version under a brief read lock,
-        // dropping the guard before any `await` below.
+        // dropping the guard before any `await` below. Look up by the canonical key
+        // (the registry normalizes the same way) so a mixed-case host cannot miss its
+        // config and fall open, nor be used to force a rebuild.
         let (app_config, desired_version) = match self.app_registry.as_ref() {
             Some(registry) => match registry.read() {
-                Ok(guard) => (guard.get(hostname), guard.config_version(hostname)),
+                Ok(guard) => (guard.get(&key), guard.config_version(&key)),
                 Err(_) => (None, 0),
             },
             None => (None, 0),
@@ -469,7 +471,10 @@ impl WorkQueue {
         {
             tracing::info!(hostname, "app config changed; rebuilding worker pool");
             if let Some(old) = self.pools.remove(&key) {
-                old.shutdown();
+                // `shutdown` joins the worker threads. Do not join while holding the
+                // shared WorkQueue lock — that would stall every other tenant's
+                // dispatch. Detach the teardown onto its own thread.
+                std::thread::spawn(move || old.shutdown());
             }
             self.pool_versions.remove(&key);
             self.stats.active_pools.fetch_sub(1, Ordering::Relaxed);
@@ -648,6 +653,21 @@ impl WorkQueue {
     ///
     /// This is used when per-app configuration is not available.
     async fn create_pool_with_fallback(&self, hostname: &str) -> EntrypointWorkerPool {
+        // A host reaching the fallback has no per-app config (not in the registry, or
+        // none configured). Fail closed on network: deny all outbound rather than the
+        // `with_backend` default of any-public, so an unconfigured-but-routed host
+        // cannot reach the network with an open policy.
+        let mk = |backend| {
+            EntrypointWorkerPool::with_backend_and_env(
+                hostname,
+                self.workers_per_pool,
+                crate::config::default_memory_limit(),
+                backend,
+                std::collections::HashMap::new(),
+                crate::config::CompatMode::default(),
+                std::sync::Arc::new(crate::outbound::Outbound::deny_all(hostname)),
+            )
+        };
         if let Some(ref disk_config) = self.vfs_disk_config {
             // The global disk config gives ONE base_path for every hostname, and
             // the disk backend does not apply the namespace prefix (see
@@ -673,24 +693,14 @@ impl WorkQueue {
                         "Created disk backend for hostname: {} (global config)",
                         hostname
                     );
-                    EntrypointWorkerPool::with_backend(
-                        hostname,
-                        self.workers_per_pool,
-                        crate::config::default_memory_limit(),
-                        backend,
-                    )
+                    mk(backend)
                 }
                 Err(e) => {
                     tracing::warn!(
                         "Failed to create disk backend (global config), falling back to memory: {}",
                         e
                     );
-                    EntrypointWorkerPool::with_backend(
-                        hostname,
-                        self.workers_per_pool,
-                        crate::config::default_memory_limit(),
-                        crate::vfs::VfsBackendEnum::memory(MemoryBackend::new()),
-                    )
+                    mk(crate::vfs::VfsBackendEnum::memory(MemoryBackend::new()))
                 }
             }
         } else {
@@ -701,12 +711,7 @@ impl WorkQueue {
                 "Using memory backend for hostname: {} (no config, default heap cap)",
                 hostname
             );
-            EntrypointWorkerPool::with_backend(
-                hostname,
-                self.workers_per_pool,
-                crate::config::default_memory_limit(),
-                crate::vfs::VfsBackendEnum::memory(MemoryBackend::new()),
-            )
+            mk(crate::vfs::VfsBackendEnum::memory(MemoryBackend::new()))
         }
     }
 

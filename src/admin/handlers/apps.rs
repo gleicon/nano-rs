@@ -315,6 +315,7 @@ pub async fn get_app(
     Path(hostname): Path<String>,
     State(registry): State<crate::app::registry::SharedRegistry>,
 ) -> Result<Json<AppInfo>, (StatusCode, Json<AppError>)> {
+    let hostname = hostname.to_lowercase();
     tracing::debug!(hostname = %hostname, "Getting app info");
 
     // Read the real app config from the registry — env vars and limits are the
@@ -373,45 +374,45 @@ pub async fn create_app(
 
     check_outbound(&request.outbound).map_err(AppError::into_response)?;
 
-    // Reject a duplicate by config, not only by route, so env_vars/limits/outbound
-    // are never silently dropped onto an existing app.
-    {
-        let guard = registry
-            .read()
-            .map_err(|_| AppError::internal("registry lock poisoned").into_response())?;
-        if guard.contains(&request.hostname) {
-            return Err(
-                AppError::conflict(format!("App '{}' already exists", request.hostname))
-                    .into_response(),
-            );
-        }
-    }
+    // Hostnames are case-insensitive; normalize once so the registry, router and pool
+    // map all key on the same string.
+    let hostname = request.hostname.to_lowercase();
 
     let config = build_app_config(
-        request.hostname.clone(),
+        hostname.clone(),
         request.entrypoint.clone(),
         request.env_vars.clone(),
         request.limits.clone(),
         request.outbound.clone(),
     );
 
-    // Write the config first (the data plane reads it when it builds the pool), then
-    // register the route so a request cannot arrive before the config is present.
-    registry
-        .write()
-        .map_err(|_| AppError::internal("registry lock poisoned").into_response())?
-        .insert_app(config);
+    // Duplicate check and insert happen under one write guard so two concurrent
+    // creates cannot both pass the check (no credential/policy mix-up). The data
+    // plane reads this config when it builds the pool.
+    {
+        let mut guard = registry
+            .write()
+            .map_err(|_| AppError::internal("registry lock poisoned").into_response())?;
+        if guard.contains(&hostname) {
+            return Err(
+                AppError::conflict(format!("App '{hostname}' already exists")).into_response(),
+            );
+        }
+        guard.insert_app(config);
+    }
 
+    // Register the route after the config is present, so a request cannot arrive
+    // before the config it needs.
     http_router.write().await.register(
-        request.hostname.clone(),
+        hostname.clone(),
         RouteTarget {
-            hostname: request.hostname.clone(),
+            hostname: hostname.clone(),
             handler_type: HandlerType::WinterTCHandler(request.entrypoint.clone()),
         },
     );
 
     let app_info = AppInfo {
-        hostname: request.hostname.clone(),
+        hostname: hostname.clone(),
         entrypoint: request.entrypoint.clone(),
         env_vars: redact(&request.env_vars),
         limits: request.limits.clone(),
@@ -420,13 +421,13 @@ pub async fn create_app(
         is_active: true,
     };
 
-    tracing::info!(hostname = %request.hostname, "App created: config stored and route registered");
+    tracing::info!(hostname = %hostname, "App created: config stored and route registered");
 
     Ok((
         StatusCode::CREATED,
         Json(CreateAppResponse {
             app: app_info,
-            message: format!("App '{}' created and activated", request.hostname),
+            message: format!("App '{hostname}' created and activated"),
         }),
     ))
 }
@@ -459,6 +460,7 @@ pub async fn update_app(
     State(registry): State<crate::app::registry::SharedRegistry>,
     AxumJson(request): AxumJson<UpdateAppRequest>,
 ) -> Result<Json<UpdateAppResponse>, (StatusCode, Json<AppError>)> {
+    let hostname = hostname.to_lowercase();
     tracing::info!(hostname = %hostname, "Updating app");
 
     check_outbound(&request.outbound).map_err(AppError::into_response)?;
@@ -536,6 +538,7 @@ pub async fn delete_app(
     State(http_router): State<Arc<RwLock<VirtualHostRouter>>>,
     State(registry): State<crate::app::registry::SharedRegistry>,
 ) -> Result<Json<AppActionResponse>, (StatusCode, Json<AppError>)> {
+    let hostname = hostname.to_lowercase();
     tracing::warn!(hostname = %hostname, "Deleting app");
 
     // Remove the route first so no new request is dispatched, then drop the config
