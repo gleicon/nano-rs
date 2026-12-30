@@ -18,9 +18,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::Arc;
 
-use crate::app::registry::AppRegistry;
 use crate::config::{VfsBackendType, VfsDiskConfig};
 use crate::control_plane::ControlPlane;
 use crate::vfs::{BackendFactory, MemoryBackend};
@@ -337,6 +335,10 @@ pub struct WorkQueue {
     /// isolate, KV namespace, VFS, and env — a cross-tenant merge. The string key
     /// makes tenant identity exact.
     pools: HashMap<String, EntrypointWorkerPool>,
+    /// The registry config version each live pool was built from. A dispatch whose
+    /// host has a newer version (admin changed the app) drains the stale pool and
+    /// rebuilds it, so `env_vars`/`limits`/`outbound` edits take effect on a warm app.
+    pool_versions: HashMap<String, u64>,
     /// Default number of workers per pool
     workers_per_pool: u32,
     /// Bounded channel capacity (256 slots per POOL-02)
@@ -347,8 +349,9 @@ pub struct WorkQueue {
     pub stats: QueueStats,
     /// VFS backend configuration for disk backend (optional)
     vfs_disk_config: Option<VfsDiskConfig>,
-    /// AppRegistry for per-app configuration lookup (optional)
-    app_registry: Option<Arc<AppRegistry>>,
+    /// AppRegistry for per-app configuration lookup (optional). Shared+locked so the
+    /// admin API's writes are visible to the next dispatch.
+    app_registry: Option<crate::app::registry::SharedRegistry>,
     /// Per-tenant limits registry + request validation (see `control_plane`).
     pub control_plane: Option<ControlPlane>,
 }
@@ -381,13 +384,18 @@ impl WorkQueue {
     pub fn with_vfs_config(
         workers_per_pool: u32,
         vfs_disk_config: Option<VfsDiskConfig>,
-        app_registry: Option<Arc<AppRegistry>>,
+        app_registry: Option<crate::app::registry::SharedRegistry>,
     ) -> Self {
         let mut control_plane = ControlPlane::new();
 
-        // Pre-register all tenants from app_registry
+        // Pre-register all tenants from app_registry. Read the shared registry once
+        // and drop the guard before building anything.
         if let Some(ref registry) = app_registry {
-            for hostname in registry.all_hostnames() {
+            let hostnames: Vec<String> = match registry.read() {
+                Ok(guard) => guard.all_hostnames().collect(),
+                Err(_) => Vec::new(),
+            };
+            for hostname in hostnames {
                 let limits = crate::control_plane::TenantLimits {
                     max_script_size: 10 * 1024 * 1024, // 10MB max (per execution limit)
                     max_timeout_ms: 30000,             // 30s default
@@ -399,6 +407,7 @@ impl WorkQueue {
 
         Self {
             pools: HashMap::new(),
+            pool_versions: HashMap::new(),
             workers_per_pool,
             channel_capacity: 256, // POOL-02 requirement
             stats: QueueStats::new(),
@@ -422,7 +431,7 @@ impl WorkQueue {
     /// # Returns
     ///
     /// Self for builder pattern
-    pub fn with_registry(mut self, app_registry: Arc<AppRegistry>) -> Self {
+    pub fn with_registry(mut self, app_registry: crate::app::registry::SharedRegistry) -> Self {
         self.app_registry = Some(app_registry);
         self
     }
@@ -443,6 +452,32 @@ impl WorkQueue {
     pub async fn get_or_create_pool(&mut self, hostname: &str) -> &mut EntrypointWorkerPool {
         let key = canonical_hostname(hostname);
 
+        // Resolve the app's config (cloned) and its version under a brief read lock,
+        // dropping the guard before any `await` below.
+        let (app_config, desired_version) = match self.app_registry.as_ref() {
+            Some(registry) => match registry.read() {
+                Ok(guard) => (guard.get(hostname), guard.config_version(hostname)),
+                Err(_) => (None, 0),
+            },
+            None => (None, 0),
+        };
+
+        // If a warm pool was built from an older config (admin changed the app),
+        // drain it so it is rebuilt below with the new env_vars/limits/outbound.
+        if self.pools.contains_key(&key)
+            && self.pool_versions.get(&key).copied().unwrap_or(0) != desired_version
+        {
+            tracing::info!(hostname, "app config changed; rebuilding worker pool");
+            if let Some(old) = self.pools.remove(&key) {
+                old.shutdown();
+            }
+            self.pool_versions.remove(&key);
+            self.stats.active_pools.fetch_sub(1, Ordering::Relaxed);
+            self.stats
+                .active_workers
+                .fetch_sub(self.workers_per_pool, Ordering::Relaxed);
+        }
+
         if !self.pools.contains_key(&key) {
             tracing::info!(
                 "Creating new EntrypointWorkerPool for hostname: {}",
@@ -451,9 +486,8 @@ impl WorkQueue {
 
             self.ensure_tenant(hostname);
 
-            // Check for per-app VFS configuration from AppRegistry first
-            let pool = if let Some(ref registry) = self.app_registry {
-                if let Some(app_config) = registry.get(hostname) {
+            // Build from the per-app config when present, else fall back.
+            let pool = if let Some(app_config) = app_config {
                     let memory_mb = app_config.limits.memory_mb;
                     // Honor the app's own worker count; fall back to the pool default
                     // only when it is unset (0).
@@ -593,20 +627,14 @@ impl WorkQueue {
                             mk_pool(crate::vfs::VfsBackendEnum::memory(MemoryBackend::default()))
                         }
                     }
-                } else {
-                    // App not found in registry, fall back to global config or memory
-                    tracing::debug!(
-                        "Hostname {} not found in registry, using fallback",
-                        hostname
-                    );
-                    self.create_pool_with_fallback(hostname).await
-                }
             } else {
-                // No registry available, use fallback (global config or memory)
+                // No per-app config (not in registry, or no registry): fall back to
+                // the global config or an in-memory backend.
                 self.create_pool_with_fallback(hostname).await
             };
 
             self.pools.insert(key.clone(), pool);
+            self.pool_versions.insert(key.clone(), desired_version);
             self.stats.active_pools.fetch_add(1, Ordering::Relaxed);
             self.stats
                 .active_workers
@@ -841,7 +869,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let registry = std::sync::Arc::new(crate::app::registry::AppRegistry::new(apps));
+        let registry = crate::app::registry::AppRegistry::new(apps).into_shared();
         let mut queue = WorkQueue::with_vfs_config(8, None, Some(registry));
         let pool = queue.get_or_create_pool("app.local").await;
         assert_eq!(

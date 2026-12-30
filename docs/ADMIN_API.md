@@ -151,6 +151,39 @@ For live per-isolate runtime stats (request counts, memory, busy) use
 
 ---
 
+### POST /apps · PATCH /apps/{hostname} · DELETE /apps/{hostname}
+
+Create, update, and delete apps at runtime. These write the shared app registry that
+the HTTP data plane reads, so `env_vars`, `limits` and `outbound` take effect — create
+applies on the app's first request; update rebuilds a warm pool (a per-host config
+version invalidates the cached one); delete removes the config and route.
+
+**Create:**
+```bash
+curl -X POST -H "X-API-Key: secret" -H "Content-Type: application/json" \
+  http://localhost:8889/apps -d '{
+    "hostname": "api.example.com",
+    "entrypoint": "./api.js",
+    "env_vars": { "API_KEY": "…" },
+    "limits": { "workers": 4, "memory_mb": 128, "timeout_secs": 30 },
+    "outbound": { "allow": ["api.github.com"], "vault": "/etc/nano/vaults/api.json" }
+  }'
+```
+`409` if the app already exists; `400` if the `outbound` policy is invalid.
+
+**Update** (`PATCH`): send only the fields to change (`entrypoint`, `env_vars`,
+`limits`, `outbound`); omitted fields are left as-is. `env_vars` and `outbound`
+replace the whole value when present. `404` if the app does not exist.
+
+**Delete** (`DELETE`): removes the route and config. `404` if neither existed.
+
+Responses redact `env_vars` values (names only).
+
+> **Scope:** entrypoint (JS) apps. Changing `limits.workers` does not resize an
+> already-shared JS pool, and wasm-vm apps are not created through this endpoint.
+
+---
+
 ### GET /isolates
 
 List all live V8 isolates across all apps, with real per-isolate telemetry

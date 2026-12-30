@@ -5,12 +5,9 @@
 
 use axum::{extract::State, http::StatusCode, response::Json};
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
 use std::time::Instant;
-use tokio::sync::RwLock;
 
 use crate::admin::diagnostics::{DiagnosticsCollector, IsolateInfo, WorkerKind};
-use crate::app::registry::AppRegistry;
 
 /// Isolate information for API response
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -164,7 +161,7 @@ fn convert_isolate(info: &IsolateInfo) -> IsolateResponse {
 /// `GET /admin/ps`. The JSON endpoint (`/admin/isolates`) carries the same data
 /// for programmatic use; this is the readable table, now including the KIND
 /// (wasm-vm/js) and CONSOLE columns an operator needs to pick an attach target.
-pub async fn ps_text(registry: Arc<RwLock<AppRegistry>>) -> String {
+pub async fn ps_text(registry: crate::app::registry::SharedRegistry) -> String {
     DiagnosticsCollector::new(registry)
         .collect()
         .await
@@ -221,7 +218,7 @@ pub async fn ps_text(registry: Arc<RwLock<AppRegistry>>) -> String {
 /// }
 /// ```
 pub async fn list_isolates(
-    State(registry): State<Arc<RwLock<AppRegistry>>>,
+    State(registry): State<crate::app::registry::SharedRegistry>,
 ) -> Result<Json<IsolatesListResponse>, (StatusCode, Json<IsolatesError>)> {
     tracing::debug!("Listing isolates");
 
@@ -283,7 +280,7 @@ pub async fn list_isolates(
 /// JSON response with filtered isolate information.
 pub async fn get_isolates_by_hostname(
     hostname: &str,
-    registry: Arc<RwLock<AppRegistry>>,
+    registry: crate::app::registry::SharedRegistry,
 ) -> Result<Json<IsolatesListResponse>, (StatusCode, Json<IsolatesError>)> {
     tracing::debug!(hostname = hostname, "Getting isolates for hostname");
 

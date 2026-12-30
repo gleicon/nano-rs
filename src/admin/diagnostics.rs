@@ -3,11 +3,7 @@
 //! Provides visibility into active isolates, worker pools, and app health.
 //! Similar to `ps` or `top` for NANO isolates.
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::RwLock;
-
-use crate::app::registry::AppRegistry;
 
 /// Worker kind for a ps-style listing. Serializes to `"wasm-vm"` / `"js"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -235,12 +231,12 @@ impl SystemDiagnostics {
 /// Reads app configuration from the registry and live per-isolate stats from
 /// [`crate::worker::telemetry`], which the worker threads publish.
 pub struct DiagnosticsCollector {
-    registry: Arc<RwLock<AppRegistry>>,
+    registry: crate::app::registry::SharedRegistry,
 }
 
 impl DiagnosticsCollector {
     /// Create a new diagnostics collector
-    pub fn new(registry: Arc<RwLock<AppRegistry>>) -> Self {
+    pub fn new(registry: crate::app::registry::SharedRegistry) -> Self {
         Self { registry }
     }
 
@@ -251,7 +247,8 @@ impl DiagnosticsCollector {
     /// configuration (limits) comes from the registry. Isolates are created
     /// lazily on first request, so an app with no traffic reports zero isolates.
     pub async fn collect(&self) -> SystemDiagnostics {
-        let registry = self.registry.read().await;
+        // std read lock held only across the sync aggregation below (no await).
+        let registry = self.registry.read().expect("registry lock poisoned");
 
         // Real, live per-isolate stats published by the worker threads, each
         // labeled with its app's kind + console flag from the registry.
@@ -483,8 +480,6 @@ mod tests {
         use crate::app::registry::AppRegistry;
         use crate::config::{AppConfig, AppLimits};
         use std::collections::HashMap;
-        use std::sync::Arc;
-        use tokio::sync::RwLock;
 
         // Unique hostname so this test is isolated from any other live entries.
         let hostname = format!("diag-test-{}.local", std::process::id());
@@ -506,7 +501,7 @@ mod tests {
                 outbound: None,
             },
         );
-        let registry = Arc::new(RwLock::new(AppRegistry::new(apps)));
+        let registry = AppRegistry::new(apps).into_shared();
         let collector = DiagnosticsCollector::new(registry);
 
         // No live isolates yet → app present but zero isolates.

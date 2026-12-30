@@ -574,10 +574,11 @@ pub async fn start_server_with_state(
 /// live routing table — admin API writes are visible to in-flight dispatches.
 pub async fn start_server_with_shared_router(
     router: std::sync::Arc<tokio::sync::RwLock<VirtualHostRouter>>,
+    app_registry: Option<crate::app::registry::SharedRegistry>,
     config: ServerConfig,
     shutdown_state: ShutdownState,
 ) -> Result<()> {
-    let app_state = AppState::new_shared(router, 4);
+    let app_state = AppState::new_shared(router, 4, app_registry);
     let state = std::sync::Arc::new(AppStateWithShutdown::new(app_state, shutdown_state));
     serve_app(&config, create_app_with_shutdown(state)).await
 }
@@ -890,8 +891,8 @@ pub async fn start_server_with_config(
         }
     });
 
-    // Wrap registry in Arc for sharing with AppState
-    let registry_arc = Arc::new(registry);
+    // Wrap registry in the shared, lockable handle for sharing with AppState.
+    let registry_arc = registry.into_shared();
 
     // Create app state with the router, optional disk VFS config, and app registry
     // Use the first app's worker limit, or default to 4 if not specified
@@ -908,10 +909,10 @@ pub async fn start_server_with_config(
             router,
             workers_per_pool,
             Some(disk.clone()),
-            Some(registry_arc),
+            Some(registry_arc.clone()),
         )
     } else {
-        AppState::with_vfs_config(router, workers_per_pool, None, Some(registry_arc))
+        AppState::with_vfs_config(router, workers_per_pool, None, Some(registry_arc.clone()))
     };
     #[cfg(unix)]
     spawn_console_control(&wasm_vm_pools, &nano_config.apps, shutdown_state.clone());

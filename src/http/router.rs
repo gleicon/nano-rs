@@ -38,7 +38,7 @@ use axum::{
 };
 use tokio::sync::Mutex;
 
-use crate::app::registry::AppRegistry;
+use crate::app::registry::SharedRegistry;
 use crate::http::{content_type_from_ext, NanoRequest, NanoResponse};
 use crate::logging::create_request_span;
 use crate::metrics::METRICS;
@@ -542,8 +542,9 @@ pub struct AppState {
     pub router: Arc<tokio::sync::RwLock<VirtualHostRouter>>,
     /// The WorkQueue for dispatching requests to worker pools
     pub work_queue: Arc<Mutex<WorkQueue>>,
-    /// Optional AppRegistry for looking up app limits
-    app_registry: Option<Arc<AppRegistry>>,
+    /// Optional AppRegistry for looking up app limits, env_vars and outbound policy.
+    /// Shared (locked) so the admin API can add or change apps while the server runs.
+    app_registry: Option<SharedRegistry>,
     /// In-flight request tracker for graceful shutdown. `dispatch_to_worker_pool`
     /// holds a `DrainHandle` for each request's duration; `ShutdownState::shutdown`
     /// waits on this same drain. Defaults to a private drain (harmless when not
@@ -575,6 +576,7 @@ impl AppState {
     pub fn new_shared(
         router: Arc<tokio::sync::RwLock<VirtualHostRouter>>,
         workers_per_pool: u32,
+        app_registry: Option<SharedRegistry>,
     ) -> Self {
         let vfs_disk = Some(crate::config::VfsDiskConfig {
             base_path: "/".to_string(),
@@ -584,9 +586,9 @@ impl AppState {
             work_queue: Arc::new(Mutex::new(WorkQueue::with_vfs_config(
                 workers_per_pool,
                 vfs_disk,
-                None,
+                app_registry.clone(),
             ))),
-            app_registry: None,
+            app_registry,
             drain: crate::app::drain::RequestDrain::new(),
             wasm_vm_pools: Arc::new(HashMap::new()),
         }
@@ -597,7 +599,7 @@ impl AppState {
         router: VirtualHostRouter,
         workers_per_pool: u32,
         vfs_disk_config: Option<crate::config::VfsDiskConfig>,
-        app_registry: Option<Arc<AppRegistry>>,
+        app_registry: Option<SharedRegistry>,
     ) -> Self {
         Self {
             router: Arc::new(tokio::sync::RwLock::new(router)),
@@ -639,7 +641,7 @@ impl AppState {
         // for this host (the shared-router / admin-driven path), fall back to the
         // default limit rather than "unlimited" — an armed limit is what lets the
         // worker recover from a runaway handler (see formal/RequestLifecycle.tla).
-        match self.app_registry.as_ref().and_then(|r| r.get(hostname)) {
+        match self.lookup_config(hostname) {
             Some(app_config) => {
                 if app_config.limits.cpu_time_enabled {
                     app_config.limits.cpu_time_ms
@@ -651,11 +653,19 @@ impl AppState {
         }
     }
 
+    /// Clone this host's config out of the shared registry under a brief read lock.
+    /// The guard is dropped before returning, so no lock is held across an `await`.
+    fn lookup_config(&self, hostname: &str) -> Option<crate::config::AppConfig> {
+        let registry = self.app_registry.as_ref()?;
+        let guard = registry.read().ok()?;
+        guard.get(hostname)
+    }
+
     /// Per-app wall-clock request timeout in seconds (`limits.timeout_secs`).
     /// Falls back to the default when there is no per-app config, so every serving
     /// path bounds request duration.
     fn get_request_timeout_secs(&self, hostname: &str) -> u32 {
-        match self.app_registry.as_ref().and_then(|r| r.get(hostname)) {
+        match self.lookup_config(hostname) {
             Some(app_config) => app_config.limits.timeout_secs,
             None => crate::config::default_timeout_secs(),
         }
@@ -1029,7 +1039,7 @@ mod tests {
             hostname: "x".to_string(),
             handler_type: HandlerType::WinterTCHandler("/index.js".to_string()),
         };
-        let mk = |registry: Option<std::sync::Arc<AppRegistry>>| {
+        let mk = |registry: Option<crate::app::registry::SharedRegistry>| {
             AppState::with_vfs_config(VirtualHostRouter::new(default_route.clone()), 1, None, registry)
         };
 
@@ -1061,7 +1071,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let state = mk(Some(std::sync::Arc::new(AppRegistry::new(apps))));
+        let state = mk(Some(AppRegistry::new(apps).into_shared()));
 
         assert_eq!(state.get_cpu_time_limit_ms("fast.local"), 100, "configured limit");
         assert_eq!(state.get_cpu_time_limit_ms("nolimit.local"), 0, "explicit disable");
@@ -1081,7 +1091,7 @@ mod tests {
             hostname: "x".to_string(),
             handler_type: HandlerType::WinterTCHandler("/index.js".to_string()),
         };
-        let mk = |registry: Option<std::sync::Arc<AppRegistry>>| {
+        let mk = |registry: Option<crate::app::registry::SharedRegistry>| {
             AppState::with_vfs_config(VirtualHostRouter::new(default_route.clone()), 1, None, registry)
         };
 
@@ -1100,7 +1110,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let state = mk(Some(std::sync::Arc::new(AppRegistry::new(apps))));
+        let state = mk(Some(AppRegistry::new(apps).into_shared()));
         assert_eq!(state.get_request_timeout_secs("slow.local"), 120, "configured timeout");
         assert_eq!(state.get_request_timeout_secs("unknown.local"), 30, "unknown host -> default");
     }

@@ -94,8 +94,11 @@ combined with `wasm_vm.snapshot_path`, because placeholders change on every star
 - It does not stop an app from sending data to a host you allowed.
 - Scrubbing finds the value and its Basic form. A host that returns it encoded in
   another way can still reveal it.
-- Values that must be used inside the isolate, such as a key that signs a JWT
-  (`nano:gas`), still belong in `env_vars`, where tenant code can read them.
+- Most values that must be used inside the isolate still belong in `env_vars`, where
+  tenant code can read them. The one exception is the `nano:gas` Google
+  service-account key (`GOOGLE_SERVICE_ACCOUNT_KEY`): nano holds it host-side, strips
+  it from `Nano.env`, and signs the OAuth assertion itself, so tenant code cannot
+  read it (set it in `env_vars` as before; it is moved out automatically).
 - `env_vars` and `outbound` are read when an app's workers start.
 
 ## Planned

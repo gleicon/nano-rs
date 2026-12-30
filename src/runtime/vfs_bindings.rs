@@ -18,11 +18,23 @@ use std::sync::Arc;
 
 use crate::vfs::{IsolateVfs, VfsError};
 
+/// Env key holding the Google service-account JSON. It is moved host-side and never
+/// placed in `Nano.env`, so tenant code cannot read the private key (see `GAS_KEY`).
+pub const GAS_KEY_ENV: &str = "GOOGLE_SERVICE_ACCOUNT_KEY";
+
 // Thread-local storage for the current isolate's VFS during JS execution
 thread_local! {
     static CURRENT_VFS: RefCell<Option<Arc<IsolateVfs>>> = RefCell::new(None);
     /// Per-isolate env vars — set once per isolate lifetime, read by bind_nano_fs.
     static CURRENT_ENV: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+    /// The Google service-account JSON for this isolate, held host-side. Set from
+    /// `env_vars` but withheld from `Nano.env`; only `Nano.__gasSignJwt` reads it.
+    static GAS_KEY: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// The host-side Google service-account JSON for the current isolate, if any.
+pub fn current_gas_key() -> Option<String> {
+    GAS_KEY.with(|cell| cell.borrow().clone())
 }
 
 /// Set the current VFS context for JS callbacks
@@ -36,7 +48,13 @@ pub fn set_current_vfs(vfs: Option<Arc<IsolateVfs>>) {
 
 /// Set env vars for the current isolate. Call once before bind_all.
 /// Values are exposed as a read-only frozen `Nano.env` object in JS.
-pub fn set_current_env(env: HashMap<String, String>) {
+pub fn set_current_env(mut env: HashMap<String, String>) {
+    // Move the service-account key host-side so it never reaches `Nano.env`. Tenant
+    // code signs through `Nano.__gasSignJwt`, which reads the key from Rust only.
+    let gas_key = env.remove(GAS_KEY_ENV);
+    GAS_KEY.with(|cell| {
+        *cell.borrow_mut() = gas_key;
+    });
     CURRENT_ENV.with(|cell| {
         *cell.borrow_mut() = env;
     });
@@ -159,9 +177,48 @@ pub fn bind_nano_fs(
         nano.set(&mut ctx_scope, env_key.into(), env_obj.into());
     }
 
+    // Nano.__gasSignJwt(): build and RS256-sign the Google OAuth assertion host-side,
+    // so the service-account private key never enters the isolate. Returns the JWT
+    // string, or null when no key is configured.
+    if let Some(sign_fn) = v8::Function::new(&mut ctx_scope, nano_gas_sign_jwt) {
+        if let Some(key) = v8::String::new(&mut ctx_scope, "__gasSignJwt") {
+            nano.set(&mut ctx_scope, key.into(), sign_fn.into());
+        }
+    }
+
     // Attach Nano to global
     let nano_key = v8::String::new(&mut ctx_scope, "Nano").unwrap();
     global.set(&mut ctx_scope, nano_key.into(), nano.into());
+}
+
+/// `Nano.__gasSignJwt()` — construct the Google OAuth2 JWT assertion from the
+/// host-side service-account key and sign it with RS256, returning `header.claim.sig`.
+/// The private key stays in Rust; the isolate only ever sees the finished assertion.
+fn nano_gas_sign_jwt(
+    scope: &mut v8::PinnedRef<v8::HandleScope>,
+    _args: v8::FunctionCallbackArguments,
+    mut retval: v8::ReturnValue,
+) {
+    let Some(key_json) = current_gas_key() else {
+        retval.set_null();
+        return;
+    };
+    match crate::runtime::gas_sign::sign_google_assertion(&key_json) {
+        Ok(jwt) => {
+            if let Some(s) = v8::String::new(scope, &jwt) {
+                retval.set(s.into());
+            } else {
+                retval.set_null();
+            }
+        }
+        Err(e) => {
+            // The message is safe: it never contains the key material.
+            if let Some(msg) = v8::String::new(scope, &format!("nano:gas: {e}")) {
+                let error = v8::Exception::error(scope, msg);
+                scope.throw_exception(error);
+            }
+        }
+    }
 }
 
 /// Helper to extract string argument from V8 callback

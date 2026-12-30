@@ -15,6 +15,13 @@ use std::sync::Arc;
 use crate::config::AppConfig;
 use crate::sliver::UnpackedSliver;
 
+/// A registry shared live between the data plane (reads per request) and the admin
+/// API (writes). A `std::sync::RwLock`, not a tokio one, so a reader can take the
+/// lock, clone the small `AppConfig` it needs, and drop the guard — all in a sync
+/// section, never held across an `await` (clippy::await_holding_lock enforces this).
+/// Writes are admin-only and rare.
+pub type SharedRegistry = Arc<std::sync::RwLock<AppRegistry>>;
+
 /// Registry of all hosted applications
 #[derive(Debug, Clone)]
 pub struct AppRegistry {
@@ -22,6 +29,12 @@ pub struct AppRegistry {
     apps: Arc<HashMap<String, AppConfig>>,
     /// Map of hostnames to unpacked sliver data (for sliver-based apps)
     sliver_data: Arc<HashMap<String, UnpackedSliver>>,
+    /// Per-host config generation. Bumped on every insert/remove so a worker pool
+    /// built from an earlier version can detect that its config is stale and rebuild.
+    versions: Arc<HashMap<String, u64>>,
+    /// Monotonic source for the next version stamp. Carried across the copy-on-write
+    /// clones the mutators make, so versions never repeat within a process.
+    next_version: u64,
 }
 
 impl AppRegistry {
@@ -30,7 +43,15 @@ impl AppRegistry {
         Self {
             apps: Arc::new(apps),
             sliver_data: Arc::new(HashMap::new()),
+            versions: Arc::new(HashMap::new()),
+            next_version: 0,
         }
+    }
+
+    /// Wrap this registry in the shared, lockable handle the data plane and admin
+    /// API both hold.
+    pub fn into_shared(self) -> SharedRegistry {
+        Arc::new(std::sync::RwLock::new(self))
     }
 
     /// Create registry from config
@@ -53,6 +74,8 @@ impl AppRegistry {
         Self {
             apps: Arc::new(apps),
             sliver_data: Arc::new(sliver_data),
+            versions: Arc::new(HashMap::new()),
+            next_version: 0,
         }
     }
 
@@ -149,6 +172,41 @@ impl AppRegistry {
     pub fn count(&self) -> usize {
         self.apps.len()
     }
+
+    /// The config generation for `hostname`, or 0 if it has never been written by a
+    /// mutator (the startup set and config-file apps are all 0). A worker pool stores
+    /// the version it was built from and rebuilds when this changes.
+    pub fn config_version(&self, hostname: &str) -> u64 {
+        self.versions.get(hostname).copied().unwrap_or(0)
+    }
+
+    /// Stamp `hostname` with the next version. Copy-on-write, like the maps.
+    fn bump_version(&mut self, hostname: &str) {
+        let v = self.next_version;
+        self.next_version = self.next_version.wrapping_add(1);
+        Arc::make_mut(&mut self.versions).insert(hostname.to_string(), v);
+    }
+
+    /// Add or replace an app's configuration and bump its version. Used by the admin
+    /// API so a created or updated app's `env_vars`, `limits` and `outbound` take
+    /// effect: a new app's pool is built from this on first request, and an updated
+    /// app's warm pool is rebuilt because its version changed.
+    pub fn insert_app(&mut self, config: AppConfig) {
+        let hostname = config.hostname.clone();
+        Arc::make_mut(&mut self.apps).insert(hostname.clone(), config);
+        self.bump_version(&hostname);
+    }
+
+    /// Remove an app's configuration. Returns whether it was present. Bumps the
+    /// version so a warm pool stops being served from (the route is removed too).
+    pub fn remove_app(&mut self, hostname: &str) -> bool {
+        let removed = Arc::make_mut(&mut self.apps).remove(hostname).is_some();
+        if removed {
+            Arc::make_mut(&mut self.sliver_data).remove(hostname);
+            self.bump_version(hostname);
+        }
+        removed
+    }
 }
 
 impl Default for AppRegistry {
@@ -235,6 +293,46 @@ mod tests {
         let registry: AppRegistry = apps.into();
         assert_eq!(registry.count(), 1);
         assert!(registry.contains("app1"));
+    }
+
+    #[test]
+    fn insert_remove_and_version_bump() {
+        let mut registry = AppRegistry::default();
+        assert_eq!(registry.config_version("app1"), 0);
+
+        registry.insert_app(create_test_config("app1"));
+        assert!(registry.contains("app1"));
+        let v1 = registry.config_version("app1");
+
+        // Re-inserting (an update) bumps the version so a warm pool rebuilds.
+        registry.insert_app(create_test_config("app1"));
+        let v2 = registry.config_version("app1");
+        assert!(v2 > v1, "update must bump the version: {v1} -> {v2}");
+
+        // Remove reports presence and bumps once more.
+        assert!(registry.remove_app("app1"));
+        assert!(!registry.contains("app1"));
+        assert!(registry.config_version("app1") > v2);
+        // Removing again is a no-op.
+        assert!(!registry.remove_app("app1"));
+    }
+
+    #[test]
+    fn versions_are_per_host() {
+        let mut registry = AppRegistry::default();
+        registry.insert_app(create_test_config("a"));
+        registry.insert_app(create_test_config("b"));
+        // Changing b does not change a's version (no cross-tenant pool churn).
+        let a_before = registry.config_version("a");
+        registry.insert_app(create_test_config("b"));
+        assert_eq!(registry.config_version("a"), a_before);
+    }
+
+    #[test]
+    fn into_shared_roundtrips() {
+        let shared = AppRegistry::default().into_shared();
+        shared.write().unwrap().insert_app(create_test_config("x"));
+        assert!(shared.read().unwrap().contains("x"));
     }
 
     #[test]

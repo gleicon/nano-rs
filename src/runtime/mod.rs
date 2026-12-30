@@ -23,6 +23,7 @@ pub mod crypto;
 pub mod fetch;
 pub mod fs_polyfill;
 pub mod gas;
+pub mod gas_sign;
 pub mod handler;
 pub mod kv;
 pub mod request;

@@ -331,14 +331,19 @@ async fn ps_handler_unix(
 async fn list_apps_handler_unix(
     State(state): State<Arc<AdminStateAxum>>,
 ) -> impl axum::response::IntoResponse {
-    list_apps(axum::extract::State(state.inner.http_router.clone())).await
+    list_apps(axum::extract::State(state.inner.registry.clone())).await
 }
 
 async fn create_app_handler_unix(
     State(state): State<Arc<AdminStateAxum>>,
     body: axum::extract::Json<crate::admin::handlers::CreateAppRequest>,
 ) -> impl axum::response::IntoResponse {
-    create_app(axum::extract::State(state.inner.http_router.clone()), body).await
+    create_app(
+        axum::extract::State(state.inner.http_router.clone()),
+        axum::extract::State(state.inner.registry.clone()),
+        body,
+    )
+    .await
 }
 
 async fn get_app_handler_unix(
@@ -360,6 +365,7 @@ async fn update_app_handler_unix(
     update_app(
         axum::extract::Path(hostname),
         axum::extract::State(state.inner.http_router.clone()),
+        axum::extract::State(state.inner.registry.clone()),
         body,
     )
     .await
@@ -372,6 +378,7 @@ async fn delete_app_handler_unix(
     delete_app(
         axum::extract::Path(hostname),
         axum::extract::State(state.inner.http_router.clone()),
+        axum::extract::State(state.inner.registry.clone()),
     )
     .await
 }
@@ -480,7 +487,7 @@ mod tests {
         use tokio::sync::RwLock as TokioRwLock;
         use tower::ServiceExt; // oneshot
 
-        let registry = Arc::new(TokioRwLock::new(AppRegistry::default()));
+        let registry = AppRegistry::default().into_shared();
         let http_router = Arc::new(TokioRwLock::new(VirtualHostRouter::default()));
         let state = AdminState::new(registry, http_router);
         let shutting_down = state.shutting_down.clone();

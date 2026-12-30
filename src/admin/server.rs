@@ -49,7 +49,7 @@ use crate::admin::handlers::{
     get_app, health_handler, list_apps, list_isolates, metrics_summary, prometheus_metrics_handler,
     ps_text, ready_handler_with_state, reload_app, scale_app, tenant_metrics_json, update_app,
 };
-use crate::app::registry::AppRegistry;
+use crate::app::registry::SharedRegistry;
 use crate::http::router::VirtualHostRouter;
 use crate::metrics::MetricsRegistry;
 
@@ -205,8 +205,9 @@ impl AdminConfig {
 /// Shared state for admin server handlers
 #[derive(Debug, Clone)]
 pub struct AdminState {
-    /// Application registry for managing apps
-    pub registry: Arc<RwLock<AppRegistry>>,
+    /// Application registry for managing apps. Shared (std-locked) with the HTTP
+    /// data plane: writes here are read by the next dispatch. See `SharedRegistry`.
+    pub registry: SharedRegistry,
     /// Shared HTTP router — admin API writes here; HTTP server reads from it.
     pub http_router: Arc<RwLock<VirtualHostRouter>>,
     /// Metrics registry for exposing metrics
@@ -218,7 +219,7 @@ pub struct AdminState {
 impl AdminState {
     /// Create new admin state with a shared HTTP router.
     pub fn new(
-        registry: Arc<RwLock<AppRegistry>>,
+        registry: SharedRegistry,
         http_router: Arc<RwLock<VirtualHostRouter>>,
     ) -> Self {
         Self {
@@ -298,7 +299,7 @@ impl AdminStateAxum {
 ///
 /// let config = AdminConfig::new("my-secret-key");
 /// let auth = Arc::new(AdminAuth::new(config.api_key));
-/// let registry = Arc::new(RwLock::new(AppRegistry::default()));
+/// let registry = AppRegistry::default().into_shared();
 /// let http_router = Arc::new(RwLock::new(nano::http::router::VirtualHostRouter::default()));
 /// let state = AdminState::new(registry, http_router);
 /// let router = create_admin_router(auth, state);
@@ -382,14 +383,19 @@ async fn ps_handler(State(state): State<Arc<AdminStateAxum>>) -> impl axum::resp
 async fn list_apps_handler(
     State(state): State<Arc<AdminStateAxum>>,
 ) -> impl axum::response::IntoResponse {
-    list_apps(axum::extract::State(state.inner.http_router.clone())).await
+    list_apps(axum::extract::State(state.inner.registry.clone())).await
 }
 
 async fn create_app_handler(
     State(state): State<Arc<AdminStateAxum>>,
     body: axum::extract::Json<crate::admin::handlers::CreateAppRequest>,
 ) -> impl axum::response::IntoResponse {
-    create_app(axum::extract::State(state.inner.http_router.clone()), body).await
+    create_app(
+        axum::extract::State(state.inner.http_router.clone()),
+        axum::extract::State(state.inner.registry.clone()),
+        body,
+    )
+    .await
 }
 
 async fn get_app_handler(
@@ -411,6 +417,7 @@ async fn update_app_handler(
     update_app(
         axum::extract::Path(hostname),
         axum::extract::State(state.inner.http_router.clone()),
+        axum::extract::State(state.inner.registry.clone()),
         body,
     )
     .await
@@ -423,6 +430,7 @@ async fn delete_app_handler(
     delete_app(
         axum::extract::Path(hostname),
         axum::extract::State(state.inner.http_router.clone()),
+        axum::extract::State(state.inner.registry.clone()),
     )
     .await
 }
@@ -529,7 +537,7 @@ async fn metrics_summary_handler() -> impl axum::response::IntoResponse {
 ///
 /// # async fn example() {
 /// let config = AdminConfig::new("my-secret-key");
-/// let registry = Arc::new(RwLock::new(AppRegistry::default()));
+/// let registry = AppRegistry::default().into_shared();
 /// let http_router = Arc::new(RwLock::new(nano::http::router::VirtualHostRouter::default()));
 /// let state = AdminState::new(registry, http_router);
 /// let server = start_admin_server(config, state).await.unwrap();
@@ -634,7 +642,7 @@ mod tests {
 
     #[test]
     fn test_admin_state_new() {
-        let registry = Arc::new(RwLock::new(AppRegistry::default()));
+        let registry = AppRegistry::default().into_shared();
         let router = Arc::new(RwLock::new(VirtualHostRouter::default()));
         let state = AdminState::new(registry, router);
         assert!(!state.is_shutting_down());
@@ -642,7 +650,7 @@ mod tests {
 
     #[test]
     fn test_admin_state_shutdown() {
-        let registry = Arc::new(RwLock::new(AppRegistry::default()));
+        let registry = AppRegistry::default().into_shared();
         let router = Arc::new(RwLock::new(VirtualHostRouter::default()));
         let state = AdminState::new(registry, router);
         state.mark_shutting_down();
@@ -654,7 +662,7 @@ mod tests {
         use tower::ServiceExt; // oneshot
 
         let auth = Arc::new(AdminAuth::new("test-key"));
-        let registry = Arc::new(RwLock::new(AppRegistry::default()));
+        let registry = AppRegistry::default().into_shared();
         let router = Arc::new(RwLock::new(VirtualHostRouter::default()));
         let state = AdminState::new(registry, router);
         let app = create_admin_router(auth, state);
@@ -679,7 +687,7 @@ mod tests {
         use tower::ServiceExt; // oneshot
 
         let auth = Arc::new(AdminAuth::new("test-key"));
-        let registry = Arc::new(RwLock::new(AppRegistry::default()));
+        let registry = AppRegistry::default().into_shared();
         let router = Arc::new(RwLock::new(VirtualHostRouter::default()));
         let state = AdminState::new(registry, router);
         let shutting_down = state.shutting_down.clone();

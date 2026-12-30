@@ -75,6 +75,9 @@ pub struct CreateAppRequest {
     /// Resource limits (optional, uses defaults if not provided)
     #[serde(default)]
     pub limits: AppLimits,
+    /// Outbound access policy (optional). Applied to the app's workers.
+    #[serde(default)]
+    pub outbound: Option<crate::outbound::OutboundConfig>,
     /// If true, immediately activate the app (skip pending phase)
     #[serde(default)]
     pub activate: bool,
@@ -98,6 +101,8 @@ pub struct UpdateAppRequest {
     pub env_vars: Option<HashMap<String, String>>,
     /// New resource limits (optional)
     pub limits: Option<AppLimits>,
+    /// New outbound access policy (optional, replaces the whole policy)
+    pub outbound: Option<crate::outbound::OutboundConfig>,
 }
 
 /// Update app response
@@ -207,6 +212,41 @@ fn config_to_info(config: &AppConfig, status: AppStatus, created_at: &str) -> Ap
     }
 }
 
+/// Build an entrypoint-based `AppConfig` for an admin-created/updated app. Only the
+/// fields the admin API accepts are set; the rest take their defaults.
+fn build_app_config(
+    hostname: String,
+    entrypoint: String,
+    env_vars: HashMap<String, String>,
+    limits: AppLimits,
+    outbound: Option<crate::outbound::OutboundConfig>,
+) -> AppConfig {
+    AppConfig {
+        hostname,
+        entrypoint,
+        sliver: None,
+        compat: Default::default(),
+        env_vars,
+        limits,
+        vfs_backend: Default::default(),
+        vfs_disk: None,
+        vfs_s3: None,
+        wasm_vm: None,
+        outbound,
+    }
+}
+
+/// Reject an outbound policy an operator should see fail before the app starts.
+fn check_outbound(outbound: &Option<crate::outbound::OutboundConfig>) -> Result<(), AppError> {
+    if let Some(cfg) = outbound {
+        let problems = cfg.problems();
+        if !problems.is_empty() {
+            return Err(AppError::validation(problems.join("; ")));
+        }
+    }
+    Ok(())
+}
+
 /// List all apps handler
 ///
 /// Returns a list of all registered applications with their current status.
@@ -233,23 +273,22 @@ fn config_to_info(config: &AppConfig, status: AppStatus, created_at: &str) -> Ap
 /// }
 /// ```
 pub async fn list_apps(
-    State(http_router): State<Arc<RwLock<VirtualHostRouter>>>,
+    State(registry): State<crate::app::registry::SharedRegistry>,
 ) -> Result<Json<ListAppsResponse>, (StatusCode, Json<AppError>)> {
     tracing::debug!("Listing all apps");
 
-    let router = http_router.read().await;
-    let apps: Vec<AppInfo> = router
-        .user_routes()
-        .map(|(hostname, entrypoint)| AppInfo {
-            hostname: hostname.clone(),
-            entrypoint: entrypoint.clone(),
-            env_vars: HashMap::new(),
-            limits: AppLimits::default(),
-            status: AppStatus::Active,
-            created_at: current_timestamp(),
-            is_active: true,
-        })
-        .collect();
+    // Read real configs from the registry (env values redacted), not fabricated
+    // defaults.
+    let apps: Vec<AppInfo> = {
+        let guard = registry
+            .read()
+            .map_err(|_| AppError::internal("registry lock poisoned").into_response())?;
+        guard
+            .all_hostnames()
+            .filter_map(|hostname| guard.get(&hostname))
+            .map(|config| config_to_info(&config, AppStatus::Active, "unknown"))
+            .collect()
+    };
 
     let total = apps.len();
     tracing::debug!(total = total, "Apps listed");
@@ -274,13 +313,17 @@ pub async fn list_apps(
 /// ```
 pub async fn get_app(
     Path(hostname): Path<String>,
-    State(registry): State<Arc<RwLock<crate::app::registry::AppRegistry>>>,
+    State(registry): State<crate::app::registry::SharedRegistry>,
 ) -> Result<Json<AppInfo>, (StatusCode, Json<AppError>)> {
     tracing::debug!(hostname = %hostname, "Getting app info");
 
     // Read the real app config from the registry — env vars and limits are the
     // configured values, not defaults.
-    match registry.read().await.get(&hostname) {
+    let config = registry
+        .read()
+        .map_err(|_| AppError::internal("registry lock poisoned").into_response())?
+        .get(&hostname);
+    match config {
         // The registry tracks no creation timestamp; report "unknown" rather than
         // fabricating one.
         Some(config) => Ok(Json(config_to_info(&config, AppStatus::Active, "unknown"))),
@@ -319,6 +362,7 @@ pub async fn get_app(
 /// ```
 pub async fn create_app(
     State(http_router): State<Arc<RwLock<VirtualHostRouter>>>,
+    State(registry): State<crate::app::registry::SharedRegistry>,
     AxumJson(request): AxumJson<CreateAppRequest>,
 ) -> Result<(StatusCode, Json<CreateAppResponse>), (StatusCode, Json<AppError>)> {
     tracing::info!(
@@ -327,9 +371,15 @@ pub async fn create_app(
         "Creating new app"
     );
 
+    check_outbound(&request.outbound).map_err(AppError::into_response)?;
+
+    // Reject a duplicate by config, not only by route, so env_vars/limits/outbound
+    // are never silently dropped onto an existing app.
     {
-        let router = http_router.read().await;
-        if router.get_user_route(&request.hostname).is_some() {
+        let guard = registry
+            .read()
+            .map_err(|_| AppError::internal("registry lock poisoned").into_response())?;
+        if guard.contains(&request.hostname) {
             return Err(
                 AppError::conflict(format!("App '{}' already exists", request.hostname))
                     .into_response(),
@@ -337,7 +387,21 @@ pub async fn create_app(
         }
     }
 
-    // Register in the HTTP router so requests are routed immediately.
+    let config = build_app_config(
+        request.hostname.clone(),
+        request.entrypoint.clone(),
+        request.env_vars.clone(),
+        request.limits.clone(),
+        request.outbound.clone(),
+    );
+
+    // Write the config first (the data plane reads it when it builds the pool), then
+    // register the route so a request cannot arrive before the config is present.
+    registry
+        .write()
+        .map_err(|_| AppError::internal("registry lock poisoned").into_response())?
+        .insert_app(config);
+
     http_router.write().await.register(
         request.hostname.clone(),
         RouteTarget {
@@ -346,18 +410,17 @@ pub async fn create_app(
         },
     );
 
-    let status = AppStatus::Active;
     let app_info = AppInfo {
         hostname: request.hostname.clone(),
         entrypoint: request.entrypoint.clone(),
         env_vars: redact(&request.env_vars),
         limits: request.limits.clone(),
-        status: status.clone(),
+        status: AppStatus::Active,
         created_at: current_timestamp(),
         is_active: true,
     };
 
-    tracing::info!(hostname = %request.hostname, "App created and route registered");
+    tracing::info!(hostname = %request.hostname, "App created: config stored and route registered");
 
     Ok((
         StatusCode::CREATED,
@@ -393,21 +456,47 @@ pub async fn create_app(
 pub async fn update_app(
     Path(hostname): Path<String>,
     State(http_router): State<Arc<RwLock<VirtualHostRouter>>>,
+    State(registry): State<crate::app::registry::SharedRegistry>,
     AxumJson(request): AxumJson<UpdateAppRequest>,
 ) -> Result<Json<UpdateAppResponse>, (StatusCode, Json<AppError>)> {
     tracing::info!(hostname = %hostname, "Updating app");
 
-    let current_entrypoint = {
-        let router = http_router.read().await;
-        match router.get_user_route(&hostname) {
-            Some(e) => e,
+    check_outbound(&request.outbound).map_err(AppError::into_response)?;
+
+    // Start from the stored config so only the provided fields change. Updating the
+    // config bumps its version, which makes the data plane rebuild the warm pool.
+    let mut config = {
+        let guard = registry
+            .read()
+            .map_err(|_| AppError::internal("registry lock poisoned").into_response())?;
+        match guard.get(&hostname) {
+            Some(cfg) => cfg,
             None => return Err(AppError::not_found(&hostname).into_response()),
         }
     };
 
-    let new_entrypoint = request.entrypoint.unwrap_or(current_entrypoint);
+    if let Some(entrypoint) = request.entrypoint {
+        config.entrypoint = entrypoint;
+    }
+    if let Some(env_vars) = request.env_vars {
+        config.env_vars = env_vars;
+    }
+    if let Some(limits) = request.limits {
+        config.limits = limits;
+    }
+    if request.outbound.is_some() {
+        config.outbound = request.outbound;
+    }
 
-    // Re-register with updated entrypoint (register overwrites existing route).
+    let new_entrypoint = config.entrypoint.clone();
+    let info = config_to_info(&config, AppStatus::Active, &current_timestamp());
+
+    registry
+        .write()
+        .map_err(|_| AppError::internal("registry lock poisoned").into_response())?
+        .insert_app(config);
+
+    // Keep the route in step with the (possibly new) entrypoint.
     http_router.write().await.register(
         hostname.clone(),
         RouteTarget {
@@ -418,18 +507,8 @@ pub async fn update_app(
 
     tracing::info!(hostname = %hostname, entrypoint = %new_entrypoint, "App updated");
 
-    let app_info = AppInfo {
-        hostname: hostname.clone(),
-        entrypoint: new_entrypoint,
-        env_vars: redact(&request.env_vars.unwrap_or_default()),
-        limits: request.limits.unwrap_or_default(),
-        status: AppStatus::Active,
-        created_at: current_timestamp(),
-        is_active: true,
-    };
-
     Ok(Json(UpdateAppResponse {
-        app: app_info,
+        app: info,
         message: format!("App '{}' updated successfully", hostname),
     }))
 }
@@ -455,11 +534,18 @@ pub async fn update_app(
 pub async fn delete_app(
     Path(hostname): Path<String>,
     State(http_router): State<Arc<RwLock<VirtualHostRouter>>>,
+    State(registry): State<crate::app::registry::SharedRegistry>,
 ) -> Result<Json<AppActionResponse>, (StatusCode, Json<AppError>)> {
     tracing::warn!(hostname = %hostname, "Deleting app");
 
-    let removed = http_router.write().await.deregister(&hostname);
-    if !removed {
+    // Remove the route first so no new request is dispatched, then drop the config
+    // (which bumps the version so any warm pool stops being reused).
+    let had_route = http_router.write().await.deregister(&hostname);
+    let had_config = registry
+        .write()
+        .map_err(|_| AppError::internal("registry lock poisoned").into_response())?
+        .remove_app(&hostname);
+    if !had_route && !had_config {
         return Err(AppError::not_found(&hostname).into_response());
     }
 
@@ -756,7 +842,7 @@ mod tests {
                 outbound: None,
             },
         );
-        let registry = Arc::new(RwLock::new(AppRegistry::new(apps)));
+        let registry = AppRegistry::new(apps).into_shared();
 
         let resp = get_app(Path("real.example.com".to_string()), State(registry))
             .await

@@ -99,13 +99,18 @@ owner approval of wider access — is parked until after 3.0.
 
 ## Known gaps
 
-- Secrets used inside the isolate, such as the Google service-account key that
-  `nano:gas` signs with, are still readable by the app. nano would have to do the
-  signing itself.
-- Slow native calls ignore the CPU limit: a huge RSA key or PBKDF2 count holds that
-  tenant's own worker.
-- The admin API accepts `env_vars` when creating or updating an app, reports
-  success, and never applies them.
+- Slow native calls ignore the CPU limit: a huge RSA key holds that tenant's own
+  worker. (PBKDF2 is bounded as of 2.17.1; a general budget tied to the live CPU
+  limit is a 2.18 refinement.)
+
+Closed since this doc was first written:
+
+- **The `nano:gas` service-account key is no longer readable by the app** (2.17.2).
+  nano holds the key host-side and signs the OAuth assertion in Rust; it is stripped
+  from `Nano.env`.
+- **The admin API now applies `env_vars`, `limits` and `outbound`** (2.17.2). It and
+  the data plane share one live registry; create/update/delete take effect on the
+  next request (an updated warm pool is rebuilt via a per-host config version).
 
 ## Sources
 

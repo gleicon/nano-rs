@@ -56,17 +56,10 @@ var __gasSpreadsheetId = (typeof Nano !== 'undefined' && Nano.env && Nano.env.SP
 async function __gasGetToken() {
   var now = Date.now();
   if (__gasToken && now < __gasTokenExpiry) return __gasToken;
-  var sk = typeof Nano !== 'undefined' && Nano.env && Nano.env.GOOGLE_SERVICE_ACCOUNT_KEY;
-  if (!sk) throw new Error('nano:gas: env_vars.GOOGLE_SERVICE_ACCOUNT_KEY is required');
-  var sa = JSON.parse(sk), ns = Math.floor(now / 1000);
-  var claim = {iss: sa.client_email, scope: 'https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/documents https://www.googleapis.com/auth/drive', aud: 'https://oauth2.googleapis.com/token', exp: ns + 3600, iat: ns};
-  function b64u(s) { return btoa(s).replace(/=/g,'').replace(/\+/g,'-').replace(/\//g,'_'); }
-  var u = b64u(JSON.stringify({alg:'RS256',typ:'JWT'})) + '.' + b64u(JSON.stringify(claim));
-  var pem = sa.private_key.replace(/-----[^-]+-----/g,'').replace(/\n/g,'').trim();
-  var kb = Uint8Array.from(atob(pem), function(c){return c.charCodeAt(0);});
-  var ck = await crypto.subtle.importKey('pkcs8', kb.buffer, {name:'RSASSA-PKCS1-v1_5',hash:{name:'SHA-256'}}, false, ['sign']);
-  var sb = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', ck, new TextEncoder().encode(u));
-  var jwt = u + '.' + b64u(String.fromCharCode.apply(null, new Uint8Array(sb)));
+  // The service-account key is held host-side; nano builds and signs the assertion
+  // so the private key never enters this isolate.
+  var jwt = (typeof Nano !== 'undefined' && Nano.__gasSignJwt) ? Nano.__gasSignJwt() : null;
+  if (!jwt) throw new Error('nano:gas: env_vars.GOOGLE_SERVICE_ACCOUNT_KEY is required');
   var r = await __gasFetch('https://oauth2.googleapis.com/token', {method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion='+jwt});
   var d = await r.json();
   if (!d.access_token) throw new Error('nano:gas: token exchange failed: ' + JSON.stringify(d));
@@ -362,17 +355,10 @@ const __gSid = (typeof Nano !== 'undefined' && Nano.env?.SPREADSHEET_ID) || null
 async function __gToken() {
   const now = Date.now();
   if (__gT && now < __gTE) return __gT;
-  const sk = typeof Nano !== 'undefined' && Nano.env?.GOOGLE_SERVICE_ACCOUNT_KEY;
-  if (!sk) throw new Error('nano:gas: env_vars.GOOGLE_SERVICE_ACCOUNT_KEY is required');
-  const sa = JSON.parse(sk), ns = Math.floor(now / 1000);
-  const claim = {iss:sa.client_email,scope:'https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/documents https://www.googleapis.com/auth/drive',aud:'https://oauth2.googleapis.com/token',exp:ns+3600,iat:ns};
-  const b64u = s => btoa(s).replace(/=/g,'').replace(/\+/g,'-').replace(/\//g,'_');
-  const u = b64u(JSON.stringify({alg:'RS256',typ:'JWT'})) + '.' + b64u(JSON.stringify(claim));
-  const pem = sa.private_key.replace(/-----[^-]+-----/g,'').replace(/\n/g,'').trim();
-  const kb = Uint8Array.from(atob(pem), c => c.charCodeAt(0));
-  const ck = await crypto.subtle.importKey('pkcs8',kb.buffer,{name:'RSASSA-PKCS1-v1_5',hash:{name:'SHA-256'}},false,['sign']);
-  const sb = await crypto.subtle.sign('RSASSA-PKCS1-v1_5',ck,new TextEncoder().encode(u));
-  const jwt = u + '.' + b64u(String.fromCharCode(...new Uint8Array(sb)));
+  // The service-account key is held host-side; nano builds and signs the assertion
+  // so the private key never enters this isolate.
+  const jwt = (typeof Nano !== 'undefined' && Nano.__gasSignJwt) ? Nano.__gasSignJwt() : null;
+  if (!jwt) throw new Error('nano:gas: env_vars.GOOGLE_SERVICE_ACCOUNT_KEY is required');
   const r = await __gF('https://oauth2.googleapis.com/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion='+jwt});
   const d = await r.json();
   if (!d.access_token) throw new Error('nano:gas: token exchange failed: ' + JSON.stringify(d));

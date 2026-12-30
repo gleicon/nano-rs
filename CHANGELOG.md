@@ -3,6 +3,34 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.17.2] - 2026-12-30
+
+### Security
+
+- **`nano:gas` no longer exposes the Google service-account key to tenant code.**
+  The signing key was read from `Nano.env.GOOGLE_SERVICE_ACCOUNT_KEY` and the OAuth
+  assertion was signed in JavaScript, so any tenant JS could read the private key.
+  nano now holds the key host-side (it is stripped from `Nano.env`) and signs the
+  assertion in Rust through a `Nano.__gasSignJwt` binding; the isolate only ever sees
+  the finished token.
+
+### Added
+
+- **Admin API apps are now actually applied.** `POST/PATCH/DELETE /admin/apps`
+  previously only touched the HTTP route and dropped `env_vars`, `limits` and
+  `outbound`, reporting success while applying nothing. The admin API and the HTTP
+  data plane now share one live `AppRegistry`: create stores the full config (read
+  when the pool is first built), update replaces it and rebuilds a warm pool (a
+  per-host config version invalidates the cached pool), delete removes config and
+  route, and `GET /admin/apps` reports the real stored config (values redacted)
+  instead of fabricated defaults. `create`/`update` accept an `outbound` policy and
+  reject an invalid one before the app starts.
+
+### Fixed
+
+- `GET /admin/apps` no longer reports empty `env_vars` and default `limits` for every
+  app regardless of configuration.
+
 ## [2.17.1] - 2026-12-30
 
 ### Security advisory
