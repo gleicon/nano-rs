@@ -79,6 +79,11 @@ jobs:
   release:
     name: Create Release
     needs: build
+    # Run even if a build job failed (the macOS-arm64 runner is frequently not
+    # acquired). `continue-on-error` alone does not un-skip a `needs` dependent, so
+    # without this the release is skipped whenever that one target fails. The
+    # "require at least one artifact" step below still fails a release with no builds.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
