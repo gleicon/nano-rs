@@ -19,35 +19,32 @@ use anyhow::{anyhow, Result};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-// Thread-local storage for the current module loader during ESM execution
+/// Loader shared between the compile path and V8's import callback.
+pub(crate) type SharedLoader = std::rc::Rc<RefCell<ModuleLoader>>;
+
 thread_local! {
-    static CURRENT_LOADER: RefCell<Option<*mut ModuleLoader>> = RefCell::new(None);
+    static CURRENT_LOADER: RefCell<Option<SharedLoader>> = const { RefCell::new(None) };
 }
 
-/// Set the current module loader for import resolution callbacks.
-///
-/// # Safety
-/// The caller must ensure the loader pointer remains valid for the duration of
-/// V8 module instantiation. Call with `None` immediately after instantiate_module returns.
-pub(crate) unsafe fn set_current_loader(loader: Option<*mut ModuleLoader>) {
-    CURRENT_LOADER.with(|cell| {
-        *cell.borrow_mut() = loader;
-    });
+/// Makes `loader` the one import callbacks use until the guard is dropped.
+pub(crate) struct LoaderScope(Option<SharedLoader>);
+
+impl LoaderScope {
+    pub(crate) fn enter(loader: ModuleLoader) -> Self {
+        let loader = std::rc::Rc::new(RefCell::new(loader));
+        Self(CURRENT_LOADER.with(|cell| cell.replace(Some(loader))))
+    }
 }
 
-/// Get the current module loader if available
-fn with_current_loader<F, R>(f: F) -> R
-where
-    F: FnOnce(Option<&mut ModuleLoader>) -> R,
-{
-    CURRENT_LOADER.with(|cell| {
-        let loader_ptr = cell.borrow();
-        if let Some(ptr) = *loader_ptr {
-            unsafe { f(Some(&mut *ptr)) }
-        } else {
-            f(None)
-        }
-    })
+impl Drop for LoaderScope {
+    fn drop(&mut self) {
+        let previous = self.0.take();
+        let _ = CURRENT_LOADER.try_with(|cell| cell.replace(previous));
+    }
+}
+
+fn current_loader() -> Option<SharedLoader> {
+    CURRENT_LOADER.with(|cell| cell.borrow().clone())
 }
 
 /// Type of JavaScript module being executed
@@ -348,14 +345,15 @@ pub(crate) fn module_resolve_callback<'a>(
     _import_attributes: v8::Local<'a, v8::FixedArray>,
     _referrer: v8::Local<'a, v8::Module>,
 ) -> Option<v8::Local<'a, v8::Module>> {
-    // Get the module loader from thread-local storage
-    let loader_option = with_current_loader(|loader| loader.map(|l| l as *mut ModuleLoader));
-
-    let loader_ptr = loader_option?;
-    let loader = unsafe { &mut *loader_ptr };
+    let loader = current_loader()?;
+    let mut loader = loader.try_borrow_mut().ok()?;
 
     // Convert specifier to Rust string
     // v150 API: CallbackScope uses pin! + init() pattern
+    // SAFETY: V8 is calling us, so `context` is entered and its handle scope is
+    // live for the whole call. This is the only way to get a scope inside a
+    // module-resolve callback.
+    #[allow(unsafe_code)]
     let callback_scope = unsafe { v8::CallbackScope::new(context) };
     let callback_scope = std::pin::pin!(callback_scope);
     let callback_scope = callback_scope.init();

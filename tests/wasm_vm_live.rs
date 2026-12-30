@@ -218,3 +218,41 @@ fn server_distro_boots_and_serves() {
     assert_eq!(String::from_utf8_lossy(&outcome.body), body, "unexpected body");
     guest.poweroff(200);
 }
+
+/// A real guest program, over the guest's own network stack: it gets a
+/// placeholder, talks plain HTTP to the bound host, and cannot reach others.
+/// The bound host does not exist here, so nano's own answers are what is checked;
+/// the TLS leg is covered by the `net_runtime` tests.
+#[test]
+fn guest_outbound_policy_and_interception() {
+    let Some((wasm, bundle)) = image_paths() else {
+        eprintln!("SKIP guest_outbound_policy_and_interception");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("s");
+    std::fs::write(&file, "real-credential-0123456789").unwrap();
+    let config: nano::outbound::OutboundConfig = serde_json::from_value(serde_json::json!({
+        "secrets": { "API_KEY": { "host": "api.nano-test.invalid", "file": file } }
+    }))
+    .unwrap();
+    let outbound = std::sync::Arc::new(config.resolve("guest.test").unwrap());
+    let mark = outbound.placeholders().next().unwrap().1.to_string();
+    nano::worker::wasm_vm::net_runtime::init_worker(
+        nano::worker::wasm_vm::net_policy::NetPolicy::from_outbound(outbound),
+    );
+    let command = format!(
+        "export API_KEY={mark}; sleep 1; \
+         echo \"key=$API_KEY\"; \
+         echo \"bound=$(wget -T 5 -S -O- --header \"Authorization: Bearer $API_KEY\" http://api.nano-test.invalid/ 2>&1 | tr '\\n' ' ')\"; \
+         echo \"other=$(wget -T 5 -qO- http://example.com/ 2>&1)\""
+    );
+    let config = WasmVmConfig { command, ..live_config() };
+    let outcome = run_wasm_vm(&wasm, &bundle, None, &config).expect("exec boot");
+    let out = outcome.guest_output;
+    println!("{out}");
+    assert!(out.contains(&format!("key={mark}")));
+    assert!(!out.contains("real-credential"));
+    assert!(out.contains("502 Bad Gateway"), "nano must answer for the bound host");
+    assert!(!out.contains("Example Domain"));
+}

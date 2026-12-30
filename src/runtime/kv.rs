@@ -127,15 +127,7 @@ fn kv_get(
 
     match result {
         Some(bytes) => {
-            let ab = v8::ArrayBuffer::new(scope, bytes.len());
-            {
-                let store = ab.get_backing_store();
-                for (i, &byte) in bytes.iter().enumerate() {
-                    if let Some(cell) = store.get(i) {
-                        cell.set(byte);
-                    }
-                }
-            }
+            let ab = crate::v8::bytes::array_buffer_copy(scope, &bytes);
             if let Some(arr) = v8::Uint8Array::new(scope, ab, 0, bytes.len()) {
                 retval.set(arr.into());
             }
@@ -238,15 +230,7 @@ fn kv_list(
             entry.set_index(scope, 0, k.into());
         }
 
-        let ab = v8::ArrayBuffer::new(scope, val.len());
-        {
-            let store = ab.get_backing_store();
-            for (j, &byte) in val.iter().enumerate() {
-                if let Some(cell) = store.get(j) {
-                    cell.set(byte);
-                }
-            }
-        }
+        let ab = crate::v8::bytes::array_buffer_copy(scope, &val);
         if let Some(arr) = v8::Uint8Array::new(scope, ab, 0, val.len()) {
             entry.set_index(scope, 1, arr.into());
         }

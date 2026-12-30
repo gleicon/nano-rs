@@ -146,10 +146,9 @@ pub(crate) fn subtle_generate_key(
             let algorithm = key.algorithm.clone();
             let usages: Vec<_> = key.usages.clone();
             let type_str = key.key_type();
-            let key_ptr = Box::into_raw(Box::new(key));
-            let external = v8::External::new(scope, key_ptr as *mut std::ffi::c_void);
-            let external_key = v8::String::new(scope, "__crypto_key_ptr__").unwrap();
-            obj.set(scope, external_key.into(), external.into());
+            if super::key_store::attach(scope, obj, key).is_none() {
+                return;
+            }
             let type_key = v8::String::new(scope, "type").unwrap();
             let type_val = v8::String::new(scope, type_str).unwrap();
             obj.set(scope, type_key.into(), type_val.into());
@@ -371,10 +370,9 @@ pub(crate) fn subtle_import_key(
             let algorithm = key.algorithm.clone();
             let usages: Vec<_> = key.usages.clone();
             let type_str = key.key_type();
-            let key_ptr = Box::into_raw(Box::new(key));
-            let external = v8::External::new(scope, key_ptr as *mut std::ffi::c_void);
-            let external_key = v8::String::new(scope, "__crypto_key_ptr__").unwrap();
-            obj.set(scope, external_key.into(), external.into());
+            if super::key_store::attach(scope, obj, key).is_none() {
+                return;
+            }
             let type_key = v8::String::new(scope, "type").unwrap();
             let type_val = v8::String::new(scope, type_str).unwrap();
             obj.set(scope, type_key.into(), type_val.into());

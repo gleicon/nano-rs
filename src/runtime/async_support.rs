@@ -39,7 +39,7 @@ const MAX_PROMISE_WAIT_TIME: Duration = Duration::from_secs(30);
 /// // Tested via integration tests (tests/worker_pool_dispatch_tests.rs).
 /// ```
 pub fn resolve_promise_with_async<'a>(
-    scope: &mut v8::ContextScope<'a, 'a, v8::HandleScope<'a, v8::Context>>,
+    scope: &mut v8::ContextScope<'_, 'a, v8::HandleScope<'_, v8::Context>>,
     promise: v8::Local<'a, v8::Promise>,
 ) -> anyhow::Result<v8::Local<'a, v8::Value>> {
     let start_time = Instant::now();
@@ -106,7 +106,7 @@ pub fn resolve_promise_with_async<'a>(
 ///
 /// Same as `resolve_promise_with_async`, but with shorter timeout
 pub fn resolve_promise_with_timeout<'a>(
-    scope: &mut v8::ContextScope<'a, 'a, v8::HandleScope<'a, v8::Context>>,
+    scope: &mut v8::ContextScope<'_, 'a, v8::HandleScope<'_, v8::Context>>,
     promise: v8::Local<'a, v8::Promise>,
     timeout_ms: u64,
 ) -> anyhow::Result<v8::Local<'a, v8::Value>> {
@@ -181,7 +181,7 @@ pub fn resolve_promise_with_timeout<'a>(
 /// * `Ok(v8::Local<v8::Value>)` - The value (resolved if it was a Promise)
 /// * `Err(anyhow::Error)` - If the Promise was rejected or timed out
 pub fn resolve_if_promise<'a>(
-    scope: &mut v8::ContextScope<'a, 'a, v8::HandleScope<'a, v8::Context>>,
+    scope: &mut v8::ContextScope<'_, 'a, v8::HandleScope<'_, v8::Context>>,
     value: v8::Local<'a, v8::Value>,
 ) -> anyhow::Result<v8::Local<'a, v8::Value>> {
     if value.is_promise() {

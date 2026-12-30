@@ -14,15 +14,7 @@ pub(super) fn buffer_from(
     } else {
         Vec::new()
     };
-    let ab = v8::ArrayBuffer::new(scope, bytes.len());
-    {
-        let store = ab.get_backing_store();
-        for (i, &byte) in bytes.iter().enumerate() {
-            if let Some(cell) = store.get(i) {
-                cell.set(byte);
-            }
-        }
-    }
+    let ab = crate::v8::bytes::array_buffer_copy(scope, &bytes);
     if let Some(arr) = v8::Uint8Array::new(scope, ab, 0, bytes.len()) {
         attach_buffer_tostring(scope, arr);
         retval.set(arr.into());
@@ -47,13 +39,8 @@ pub(super) fn buffer_alloc(
     args: v8::FunctionCallbackArguments,
     mut retval: v8::ReturnValue,
 ) {
-    let size = args
-        .get(0)
-        .to_integer(scope)
-        .map(|n| n.value() as usize)
-        .unwrap_or(0);
-    let ab = v8::ArrayBuffer::new(scope, size);
-    if let Some(arr) = v8::Uint8Array::new(scope, ab, 0, size) {
+    let size = args.get(0).number_value(scope).unwrap_or(0.0);
+    if let Some(arr) = crate::v8::bytes::filled_array(scope, size, 0) {
         retval.set(arr.into());
     }
 }
@@ -80,27 +67,19 @@ pub(super) fn buffer_concat(
             for i in 0..arr.length() {
                 if let Some(item) = arr.get_index(scope, i) {
                     if let Ok(uint8arr) = item.try_cast::<v8::Uint8Array>() {
-                        for j in 0..uint8arr.byte_length() {
-                            if let Some(v) = uint8arr.get_index(scope, j as u32) {
-                                if let Some(n) = v.to_integer(scope) {
-                                    all_bytes.push(n.value() as u8);
-                                }
-                            }
+                        all_bytes.extend(
+                            crate::v8::bytes::bytes_of(uint8arr.into()).unwrap_or_default(),
+                        );
+                        // The same view can be listed any number of times.
+                        if all_bytes.len() > crate::v8::bytes::BUFFER_BYTES_MAX {
+                            return;
                         }
                     }
                 }
             }
         }
     }
-    let ab = v8::ArrayBuffer::new(scope, all_bytes.len());
-    {
-        let store = ab.get_backing_store();
-        for (i, &byte) in all_bytes.iter().enumerate() {
-            if let Some(cell) = store.get(i) {
-                cell.set(byte);
-            }
-        }
-    }
+    let ab = crate::v8::bytes::array_buffer_copy(scope, &all_bytes);
     if let Some(arr) = v8::Uint8Array::new(scope, ab, 0, all_bytes.len()) {
         attach_buffer_tostring(scope, arr);
         retval.set(arr.into());

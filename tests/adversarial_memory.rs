@@ -65,16 +65,16 @@ async fn test_large_array_allocation() {
     match result {
         Ok(response) => {
             let status = response.status();
-            // Either success with limited allocations, or memory error
+            // Success, the memory limit (503) or the CPU limit (500), whichever is
+            // reached first. Any answer proves the process survived.
             assert!(
-                status.is_success() || status.as_u16() == 503 || status.as_u16() == 507,
-                "Large array allocation should either succeed with limits or return memory error, got {}",
+                status.is_success() || status.is_server_error(),
+                "unexpected status {}",
                 status
             );
         }
-        Err(_) => {
-            // Timeout also acceptable if eviction takes time
-        }
+        // A dropped connection means the server died, which is the bug to catch.
+        Err(e) => panic!("no response from the server: {e}"),
     }
 }
 

@@ -9,7 +9,8 @@
 //! is one std thread with one isolate, the per-worker state is a `thread_local`.
 //!
 //! Scope: TCP + UDP egress and DNS, deny-by-default policy. Rules match by CIDR or
-//! by hostname (resolved at `lookup` time to the IPs it admits). Both TCP
+//! by hostname (looked up as a stand-in address, resolved by nano on connect).
+//! Plain HTTP to a host with a secret is answered by `intercept`. Both TCP
 //! directions are flow-controlled: host->guest reads block on the bounded event
 //! queue (TCP backpressure to the server), and guest->host writes expose a
 //! per-connection `buffered` byte count the guest's net stack reads to throttle,
@@ -18,18 +19,19 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::net::{Ipv4Addr, ToSocketAddrs};
+use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::mpsc::{
     channel, unbounded_channel, Receiver, Sender, UnboundedReceiver, UnboundedSender,
 };
 
 use super::net_policy::{NetPolicy, NetProto};
+use crate::outbound::Outbound;
 
 /// Per read from a guest socket.
 const NET_READ_CHUNK_BYTES: usize = 64 * 1024;
@@ -57,9 +59,13 @@ const NET_WRITE_BUF_MAX: usize = 8 * 1024 * 1024;
 /// datagram enqueued past this is dropped (not blocked): a flooding guest cannot
 /// grow host memory, and the semantics stay within what UDP already allows.
 const NET_UDP_SEND_QUEUE_CAP: usize = 256;
-/// Max resolved IPs held in the per-worker hostname allowlist (name-rule egress).
-/// Bounds the memory a guest can pin by resolving many allowed names.
-const NET_DYN_ALLOW_MAX: usize = 256;
+/// First stand-in address handed out for an allowed name. 198.18.0.0/15 is
+/// reserved for benchmarking, so it is never a real destination.
+const STAND_IN_BASE: u32 = u32::from_be_bytes([198, 18, 0, 1]);
+/// Size of the stand-in range.
+const STAND_IN_MAX: usize = (1 << 17) - 2;
+/// Buffer between the guest's side of an intercepted connection and nano's.
+const INTERCEPT_BUFFER_BYTES: usize = 64 * 1024;
 /// tokio worker threads for all guests' sockets.
 const NET_RUNTIME_WORKER_THREADS: usize = 2;
 
@@ -129,22 +135,66 @@ struct WorkerNet {
     /// exits. The connection cap reads this (not `conns.len()`), so rapid
     /// open/close churn cannot leave orphaned in-flight tasks above the cap.
     live: Arc<AtomicUsize>,
-    /// IPs an allowed hostname resolved to, with the proto+ports the matching
-    /// name-rule permits. Populated by `lookup` (name-rule egress), read by
-    /// `connect`/`udp_open` so a name rule admits exactly the IPs its name resolves
-    /// to — never a raw IP the guest dialed without resolving an allowed name.
-    dyn_allow: HashMap<Ipv4Addr, Vec<(NetProto, Vec<u16>)>>,
+    /// Names the policy allows. Index `i` answers to stand-in address `base + i`,
+    /// so the mapping is fixed for a given policy and never grows.
+    names: Vec<String>,
+    /// Client for intercepted requests; per worker so tenants never share one.
+    client: Option<reqwest::Client>,
+}
+
+/// Where an allowed connection really goes.
+enum Dest {
+    Addr(Ipv4Addr),
+    /// Resolved by nano, on the network runtime, when the connection opens.
+    Name { host: String, allow_private: bool },
+    /// Plain HTTP to a host with a secret: answered inside nano.
+    Intercept { host: String, policy: Arc<Outbound>, client: reqwest::Client },
 }
 
 impl WorkerNet {
-    /// Whether the hostname allowlist admits this destination (name-rule egress).
-    fn dyn_allows(&self, proto: NetProto, ip: Ipv4Addr, port: u16) -> bool {
-        self.dyn_allow.get(&ip).is_some_and(|effects| {
-            effects
-                .iter()
-                .any(|(p, ports)| *p == proto && (ports.is_empty() || ports.contains(&port)))
+    fn stand_in_for(&self, name: &str) -> Option<Ipv4Addr> {
+        let name = name.trim_end_matches('.').to_ascii_lowercase();
+        let index = self.names.binary_search(&name).ok().filter(|i| *i < STAND_IN_MAX)?;
+        Some(Ipv4Addr::from(STAND_IN_BASE + index as u32))
+    }
+
+    fn name_behind(&self, ip: Ipv4Addr) -> Option<&str> {
+        let index = u32::from(ip).checked_sub(STAND_IN_BASE)? as usize;
+        self.names.get(index).map(String::as_str)
+    }
+
+    /// Decide an outbound flow. `None` = refuse.
+    fn route(&self, proto: NetProto, ip: Ipv4Addr, port: u16) -> Option<Dest> {
+        let Some(name) = self.name_behind(ip) else {
+            return self.policy.allows(proto, ip, port).then_some(Dest::Addr(ip));
+        };
+        if proto == NetProto::Tcp && port == 80 {
+            if let (Some(policy), Some(client)) = (self.policy.secrets_for(name), &self.client) {
+                return Some(Dest::Intercept {
+                    host: name.to_string(),
+                    policy: policy.clone(),
+                    client: client.clone(),
+                });
+            }
+        }
+        let listed = self
+            .policy
+            .name_effects(name)
+            .iter()
+            .any(|(p, ports)| *p == proto && (ports.is_empty() || ports.contains(&port)));
+        listed.then(|| Dest::Name {
+            host: name.to_string(),
+            allow_private: self.policy.allow_private,
         })
     }
+}
+
+/// Resolve and pick addresses for a named destination.
+async fn resolve(host: &str, port: u16, allow_private: bool) -> std::io::Result<Vec<SocketAddr>> {
+    if allow_private {
+        return Ok(tokio::net::lookup_host((host, port)).await?.collect());
+    }
+    crate::outbound::resolve_public(host, port).await
 }
 
 thread_local! {
@@ -155,6 +205,13 @@ thread_local! {
 /// only when the policy actually allows something (else leave networking off).
 pub fn init_worker(policy: NetPolicy) {
     let (ev_tx, ev_rx) = channel(NET_EVENT_QUEUE_CAP);
+    let names = policy.names();
+    let client = match &policy.outbound {
+        Some(outbound) if !outbound.secrets().is_empty() => crate::outbound::client(true)
+            .map_err(|e| tracing::error!("wasm-vm: no client for intercepted requests: {e}"))
+            .ok(),
+        _ => None,
+    };
     NET.with(|n| {
         *n.borrow_mut() = Some(WorkerNet {
             policy,
@@ -164,7 +221,8 @@ pub fn init_worker(policy: NetPolicy) {
             ev_tx,
             ev_rx,
             live: Arc::new(AtomicUsize::new(0)),
-            dyn_allow: HashMap::new(),
+            names,
+            client,
         });
     });
 }
@@ -183,7 +241,6 @@ pub fn reset() {
         if let Some(w) = n.borrow_mut().as_mut() {
             w.conns.clear();
             w.udps.clear();
-            w.dyn_allow.clear();
             while w.ev_rx.try_recv().is_ok() {}
         }
     });
@@ -199,14 +256,7 @@ pub fn connect(host: &str, port: u16) -> i64 {
     NET.with(|n| {
         let mut borrow = n.borrow_mut();
         let Some(w) = borrow.as_mut() else { return -1 };
-        // Static CIDR/preset rules, or a name rule whose hostname resolved to this
-        // IP — but the hard floor overrides the name-rule path (the static `allows`
-        // already applies it) so a rebound name cannot reach a floor address.
-        let ok = w.policy.allows(NetProto::Tcp, ip, port)
-            || (!w.policy.floor_denied(ip) && w.dyn_allows(NetProto::Tcp, ip, port));
-        if !ok {
-            return -1;
-        }
+        let Some(dest) = w.route(NetProto::Tcp, ip, port) else { return -1 };
         if w.live.load(Ordering::Relaxed) >= NET_CONNS_MAX {
             return -1;
         }
@@ -218,7 +268,7 @@ pub fn connect(host: &str, port: u16) -> i64 {
         w.live.fetch_add(1, Ordering::Relaxed);
         let ev = w.ev_tx.clone();
         let live = w.live.clone();
-        runtime().spawn(conn_task(id, ip, port, write_rx, ev, live, buffered));
+        runtime().spawn(conn_task(id, dest, port, write_rx, ev, live, buffered));
         id as i64
     })
 }
@@ -277,55 +327,32 @@ fn send_cmd(id: u64, cmd: WriteCmd) {
     });
 }
 
-/// Resolve a name to IPv4 dotted quads for the guest's `lookup`. Blocking (the
-/// system resolver), bounded, run on the worker thread — DNS is quick and the
-/// guest's lookup is a discrete step, so a brief stall is acceptable in this slice.
-/// Returns an empty vec for a name that does not resolve.
+/// Resolve a name for the guest. A name the policy allows gets its stand-in
+/// address at once, without touching DNS; the real lookup happens when the
+/// connection opens. Any other name resolves only under an explicit port-53 rule
+/// or `allow_all`, so the host resolver is not a side channel.
 pub fn lookup(name: &str) -> Vec<String> {
-    // Gate on the policy: a guest with no DNS rule cannot use the host resolver as
-    // a scan/exfil channel. Also read any name-rule effects for this name up front.
-    let (dns_any, effects) = NET.with(|n| {
-        n.borrow().as_ref().map_or((false, Vec::new()), |w| {
-            (w.policy.allows_dns(), w.policy.name_effects(name))
-        })
+    let (stand_in, dns_any) = NET.with(|n| {
+        n.borrow()
+            .as_ref()
+            .map_or((None, false), |w| (w.stand_in_for(name), w.policy.allows_dns()))
     });
-    // Resolve any name only under an explicit port-53 rule / allow_all. A name rule
-    // alone resolves ONLY the names it matches — it must not become a general
-    // resolver the guest can query for arbitrary names (DNS exfil channel).
-    if !dns_any && effects.is_empty() {
+    if let Some(ip) = stand_in {
+        return vec![ip.to_string()];
+    }
+    if !dns_any {
         return Vec::new();
     }
-    // ToSocketAddrs needs a port; 0 is fine, we only read the IPs.
     let Ok(addrs) = (name, 0u16).to_socket_addrs() else {
         return Vec::new();
     };
-    let ips: Vec<Ipv4Addr> = addrs
+    addrs
         .filter_map(|a| match a.ip() {
-            std::net::IpAddr::V4(v4) => Some(v4),
+            std::net::IpAddr::V4(v4) => Some(v4.to_string()),
             std::net::IpAddr::V6(_) => None,
         })
         .take(NET_LOOKUP_ADDRS_MAX)
-        .collect();
-    // Admit the resolved IPs for every name rule that matched this name, so a later
-    // connect/udp_open to one of them passes (name-rule egress).
-    if !effects.is_empty() {
-        NET.with(|n| {
-            if let Some(w) = n.borrow_mut().as_mut() {
-                for ip in &ips {
-                    // Never admit a floor-blocked IP via a name rule (DNS rebinding
-                    // to loopback/RFC1918/metadata); the floor still wins.
-                    if w.policy.floor_denied(*ip) {
-                        continue;
-                    }
-                    if w.dyn_allow.len() >= NET_DYN_ALLOW_MAX && !w.dyn_allow.contains_key(ip) {
-                        continue;
-                    }
-                    w.dyn_allow.entry(*ip).or_default().extend(effects.iter().cloned());
-                }
-            }
-        });
-    }
-    ips.iter().map(Ipv4Addr::to_string).collect()
+        .collect()
 }
 
 /// Open a UDP flow to an already-resolved IPv4 `host:port`. Returns a flow id, or
@@ -337,11 +364,7 @@ pub fn udp_open(host: &str, port: u16) -> i64 {
     NET.with(|n| {
         let mut borrow = n.borrow_mut();
         let Some(w) = borrow.as_mut() else { return -1 };
-        let ok = w.policy.allows(NetProto::Udp, ip, port)
-            || (!w.policy.floor_denied(ip) && w.dyn_allows(NetProto::Udp, ip, port));
-        if !ok {
-            return -1;
-        }
+        let Some(dest) = w.route(NetProto::Udp, ip, port) else { return -1 };
         if w.live.load(Ordering::Relaxed) >= NET_CONNS_MAX {
             return -1;
         }
@@ -352,7 +375,7 @@ pub fn udp_open(host: &str, port: u16) -> i64 {
         w.live.fetch_add(1, Ordering::Relaxed);
         let ev = w.ev_tx.clone();
         let live = w.live.clone();
-        runtime().spawn(udp_task(id, ip, port, send_rx, ev, live));
+        runtime().spawn(udp_task(id, dest, port, send_rx, ev, live));
         id as i64
     })
 }
@@ -380,9 +403,9 @@ pub fn udp_close(id: u64) {
 
 async fn conn_task(
     id: u64,
-    ip: Ipv4Addr,
+    dest: Dest,
     port: u16,
-    mut write_rx: UnboundedReceiver<WriteCmd>,
+    write_rx: UnboundedReceiver<WriteCmd>,
     ev: Sender<NetEvent>,
     live: Arc<AtomicUsize>,
     buffered: Arc<AtomicUsize>,
@@ -390,15 +413,43 @@ async fn conn_task(
     // Release the live-connection slot whenever this task exits, by any path.
     let _slot = LiveSlot(live);
 
-    let stream = match tokio::time::timeout(NET_CONNECT_TIMEOUT, TcpStream::connect((ip, port))).await {
-        Ok(Ok(s)) => s,
-        _ => {
-            let _ = ev.send(NetEvent::Close(id, true)).await;
-            return;
+    let connected = match dest {
+        Dest::Intercept { host, policy, client } => {
+            let (guest, nano) = tokio::io::duplex(INTERCEPT_BUFFER_BYTES);
+            // Ends when either side drops its half.
+            tokio::spawn(super::intercept::serve(nano, client, policy, host));
+            let _ = ev.send(NetEvent::Connect(id)).await;
+            return pump(id, guest, write_rx, ev, buffered).await;
+        }
+        Dest::Addr(ip) => {
+            tokio::time::timeout(NET_CONNECT_TIMEOUT, TcpStream::connect((ip, port))).await
+        }
+        Dest::Name { host, allow_private } => {
+            tokio::time::timeout(NET_CONNECT_TIMEOUT, async {
+                TcpStream::connect(resolve(&host, port, allow_private).await?.as_slice()).await
+            })
+            .await
         }
     };
+    let Ok(Ok(stream)) = connected else {
+        let _ = ev.send(NetEvent::Close(id, true)).await;
+        return;
+    };
     let _ = ev.send(NetEvent::Connect(id)).await;
-    let (mut rd, mut wr) = stream.into_split();
+    pump(id, stream, write_rx, ev, buffered).await;
+}
+
+/// Move bytes both ways between the guest's connection and `stream`.
+async fn pump<S>(
+    id: u64,
+    stream: S,
+    mut write_rx: UnboundedReceiver<WriteCmd>,
+    ev: Sender<NetEvent>,
+    buffered: Arc<AtomicUsize>,
+) where
+    S: AsyncRead + AsyncWrite + Send + 'static,
+{
+    let (mut rd, mut wr) = tokio::io::split(stream);
 
     let ev_read = ev.clone();
     let reader = tokio::spawn(async move {
@@ -449,7 +500,7 @@ async fn conn_task(
 /// bound to that address, then pump datagrams both ways until the flow closes.
 async fn udp_task(
     id: u64,
-    ip: Ipv4Addr,
+    dest: Dest,
     port: u16,
     mut send_rx: Receiver<Vec<u8>>,
     ev: Sender<NetEvent>,
@@ -463,7 +514,19 @@ async fn udp_task(
             return;
         }
     };
-    if sock.connect((ip, port)).await.is_err() {
+    let connected = match dest {
+        Dest::Addr(ip) => sock.connect((ip, port)).await,
+        Dest::Name { host, allow_private } => match resolve(&host, port, allow_private).await {
+            // The socket is IPv4.
+            Ok(found) => match found.iter().find(|a| a.is_ipv4()) {
+                Some(addr) => sock.connect(addr).await,
+                None => Err(std::io::ErrorKind::AddrNotAvailable.into()),
+            },
+            Err(e) => Err(e),
+        },
+        Dest::Intercept { .. } => Err(std::io::ErrorKind::Unsupported.into()),
+    };
+    if connected.is_err() {
         let _ = ev.send(NetEvent::UdpClose(id, true)).await;
         return;
     }
@@ -560,5 +623,155 @@ fn deliver(cs: &mut v8::ContextScope<'_, '_, v8::HandleScope<'_, v8::Context>>, 
         NetEvent::UdpClose(id, err) => {
             let _ = super::run_script(cs, "net-ev", &format!("__netUdpDeliver({id},'close',{err})"));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::outbound::OutboundConfig;
+    use std::time::Instant;
+
+    fn arm(allow: &[String], secret_host: Option<String>) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("s");
+        std::fs::write(&file, "real-credential-0123456789").unwrap();
+        let secrets = match secret_host {
+            Some(host) => serde_json::json!({ "KEY": { "host": host, "file": file } }),
+            None => serde_json::json!({}),
+        };
+        let config: OutboundConfig =
+            serde_json::from_value(serde_json::json!({ "allow": allow, "secrets": secrets })).unwrap();
+        let outbound = config.resolve("guest.test").unwrap();
+        let mark = outbound.placeholders().next().map(|p| p.1.to_string()).unwrap_or_default();
+        init_worker(NetPolicy::from_outbound(Arc::new(outbound)));
+        mark
+    }
+
+    /// Collect what the guest would receive on `id` until the connection ends.
+    fn read_until_closed(id: i64) -> (String, bool) {
+        let (mut data, start) = (Vec::new(), Instant::now());
+        while start.elapsed() < Duration::from_secs(10) {
+            let event = NET.with(|n| n.borrow_mut().as_mut().unwrap().ev_rx.try_recv());
+            match event {
+                Ok(NetEvent::Data(i, d)) if i as i64 == id => data.extend(d),
+                Ok(NetEvent::End(_)) => return (String::from_utf8_lossy(&data).into(), false),
+                Ok(NetEvent::Close(_, reset)) => return (String::from_utf8_lossy(&data).into(), reset),
+                Ok(_) => {}
+                Err(_) => std::thread::sleep(Duration::from_millis(2)),
+            }
+        }
+        panic!("connection {id} never ended");
+    }
+
+    #[test]
+    fn allowed_names_get_fixed_stand_ins_and_repeats_cost_nothing() {
+        arm(&["b.test".into(), "a.test:5432".into()], None);
+        let a = lookup("A.test.");
+        assert_eq!(a, vec!["198.18.0.1"]);
+        assert_eq!(lookup("b.test"), vec!["198.18.0.2"]);
+        assert!(lookup("evil.test").is_empty(), "unlisted names do not resolve");
+        assert!(lookup("secret-data.evil.test").is_empty());
+        for _ in 0..100_000 {
+            lookup("a.test");
+        }
+        NET.with(|n| assert_eq!(n.borrow().as_ref().unwrap().names.len(), 2));
+    }
+
+    #[test]
+    fn a_stand_in_admits_only_its_own_name_and_port() {
+        arm(&["a.test:5432".into(), "udp://a.test:123".into()], None);
+        assert!(connect("198.18.0.1", 5432) > 0);
+        assert_eq!(connect("198.18.0.1", 443), -1);
+        assert_eq!(connect("198.18.0.2", 5432), -1, "no name behind it");
+        assert_eq!(connect("8.8.8.8", 5432), -1, "raw addresses are not listed");
+        assert_eq!(udp_open("198.18.0.1", 53), -1);
+        assert!(udp_open("198.18.0.1", 123) > 0);
+        assert_eq!(connect("169.254.169.254", 80), -1);
+    }
+
+    #[test]
+    fn a_listed_private_address_is_reachable_and_nothing_else_is() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let _ = listener.accept().unwrap().0.write_all(b"hello");
+        });
+        arm(&[format!("127.0.0.1:{port}")], None);
+        assert_eq!(connect("127.0.0.1", port.wrapping_add(1)), -1);
+        assert_eq!(connect("10.0.0.1", port), -1);
+        let id = connect("127.0.0.1", port);
+        assert_eq!(read_until_closed(id).0, "hello");
+    }
+
+    #[test]
+    fn a_name_that_resolves_to_an_internal_address_is_reset() {
+        arm(&["ip6-localhost:80".into()], None);
+        let id = connect("198.18.0.1", 80);
+        assert!(id > 0);
+        assert!(read_until_closed(id).1, "must be reset, not connected");
+    }
+
+    #[test]
+    fn plain_http_to_a_bound_host_is_answered_by_nano_with_the_real_secret() {
+        // An HTTPS origin that reports the credential's length, not its text.
+        let cert = rcgen::generate_simple_self_signed(vec!["api.test".to_string()]).unwrap();
+        let root = reqwest::Certificate::from_der(cert.cert.der()).unwrap();
+        let key = tokio_rustls::rustls::pki_types::PrivateKeyDer::Pkcs8(
+            cert.key_pair.serialize_der().into(),
+        );
+        #[allow(deprecated)] // the ring provider is what reqwest uses here
+        let tls = tokio_rustls::rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.cert.der().clone()], key)
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls));
+        let listener = runtime().block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let addr = listener.local_addr().unwrap();
+        runtime().spawn(async move {
+            loop {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let Ok(mut s) = acceptor.accept(tcp).await else { continue };
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let got = String::from_utf8_lossy(&buf[..n]).to_string();
+                let good = got.contains("Bearer real-credential-0123456789");
+                let body = format!("authorized={good} {got}");
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nLocation: https://api.test:{}/next\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    addr.port(),
+                    body.len()
+                );
+                let _ = s.write_all(format!("{head}{body}").as_bytes()).await;
+                let _ = s.shutdown().await;
+            }
+        });
+
+        let mark = arm(&[], Some(format!("api.test:{}", addr.port())));
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .resolve("api.test", addr)
+            .add_root_certificate(root)
+            .build()
+            .unwrap();
+        NET.with(|n| n.borrow_mut().as_mut().unwrap().client = Some(client));
+
+        let ip = lookup("api.test").remove(0);
+        let ask = |host: &str| {
+            let id = connect(&ip, 80);
+            assert!(id > 0);
+            let text = format!(
+                "GET /v1 HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {mark}\r\nConnection: close\r\n\r\n"
+            );
+            write(id as u64, text.into_bytes());
+            read_until_closed(id).0
+        };
+        let answer = ask("api.test");
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        assert!(answer.contains("authorized=true"), "{answer}");
+        assert!(!answer.contains("real-credential"), "echo must be scrubbed: {answer}");
+        assert!(answer.contains("location: http://api.test/next"), "{answer}");
+        assert!(ask("other.test").starts_with("HTTP/1.1 421"));
     }
 }

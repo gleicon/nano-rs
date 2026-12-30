@@ -25,7 +25,7 @@ pub(crate) fn compile_esm_handler(
     code: &str,
     vfs: IsolateVfs,
 ) -> Result<v8::Global<v8::Function>> {
-    use crate::v8::module::{module_resolve_callback, set_current_loader, ModuleLoader};
+    use crate::v8::module::{module_resolve_callback, LoaderScope, ModuleLoader};
     let ep_v8 =
         v8::String::new(ctx_scope, entrypoint).ok_or_else(|| anyhow!("OOM: module origin"))?;
     let origin = v8::ScriptOrigin::new(
@@ -46,17 +46,12 @@ pub(crate) fn compile_esm_handler(
     let esm_module = v8::script_compiler::compile_module(ctx_scope, &mut esm_source)
         .ok_or_else(|| anyhow!("ESM compile failed: {}", entrypoint))?;
 
-    let mut loader = ModuleLoader::new(vfs);
-    // SAFETY: loader lives until instantiate_module returns.
-    unsafe {
-        set_current_loader(Some(&mut loader as *mut _));
-    }
-    let inst_ok = esm_module
-        .instantiate_module(ctx_scope, module_resolve_callback)
-        .is_some();
-    unsafe {
-        set_current_loader(None);
-    }
+    let inst_ok = {
+        let _loader = LoaderScope::enter(ModuleLoader::new(vfs));
+        esm_module
+            .instantiate_module(ctx_scope, module_resolve_callback)
+            .is_some()
+    };
     if !inst_ok {
         return Err(anyhow!("ESM instantiate failed: {}", entrypoint));
     }

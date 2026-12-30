@@ -188,13 +188,18 @@ fn current_timestamp() -> String {
     )
 }
 
+/// Names only: values are often credentials, and nothing needs to read them back.
+fn redact(env_vars: &HashMap<String, String>) -> HashMap<String, String> {
+    env_vars.keys().map(|name| (name.clone(), "[redacted]".to_string())).collect()
+}
+
 /// Convert AppConfig to AppInfo
 /// Build the API `AppInfo` view from a registry `AppConfig`.
 fn config_to_info(config: &AppConfig, status: AppStatus, created_at: &str) -> AppInfo {
     AppInfo {
         hostname: config.hostname.clone(),
         entrypoint: config.entrypoint.clone(),
-        env_vars: config.env_vars.clone(),
+        env_vars: redact(&config.env_vars),
         limits: config.limits.clone(),
         status: status.clone(),
         created_at: created_at.to_string(),
@@ -345,7 +350,7 @@ pub async fn create_app(
     let app_info = AppInfo {
         hostname: request.hostname.clone(),
         entrypoint: request.entrypoint.clone(),
-        env_vars: request.env_vars.clone(),
+        env_vars: redact(&request.env_vars),
         limits: request.limits.clone(),
         status: status.clone(),
         created_at: current_timestamp(),
@@ -416,7 +421,7 @@ pub async fn update_app(
     let app_info = AppInfo {
         hostname: hostname.clone(),
         entrypoint: new_entrypoint,
-        env_vars: request.env_vars.unwrap_or_default(),
+        env_vars: redact(&request.env_vars.unwrap_or_default()),
         limits: request.limits.unwrap_or_default(),
         status: AppStatus::Active,
         created_at: current_timestamp(),
@@ -748,6 +753,7 @@ mod tests {
                 vfs_disk: None,
                 vfs_s3: None,
                 wasm_vm: None,
+                outbound: None,
             },
         );
         let registry = Arc::new(RwLock::new(AppRegistry::new(apps)));
@@ -759,7 +765,7 @@ mod tests {
         // Real configured values, not AppLimits::default() / empty env.
         assert_eq!(resp.limits.memory_mb, 999, "real memory limit, not default");
         assert_eq!(resp.limits.workers, 7, "real worker count, not default");
-        assert_eq!(resp.env_vars.get("API_KEY"), Some(&"secret".to_string()));
+        assert_eq!(resp.env_vars.get("API_KEY"), Some(&"[redacted]".to_string()));
         assert_eq!(resp.entrypoint, "./real.js");
     }
 
@@ -791,6 +797,7 @@ mod tests {
             vfs_disk: None,
             vfs_s3: None,
             wasm_vm: None,
+            outbound: None,
         };
 
         let info = config_to_info(&config, AppStatus::Active, "2026-04-19T21:41:09.123Z");

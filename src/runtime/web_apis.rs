@@ -77,17 +77,16 @@ thread_local! {
     pub(crate) static PERFORMANCE_BASELINE: Cell<Option<Instant>> = Cell::new(None);
 }
 
-// Write random bytes directly into a typed array's V8 backing store.
-// ArrayBufferView::data() returns ptr + byte_offset, so no offset arithmetic needed.
-// SAFETY: ptr is valid for this callback's duration — GC cannot run while a HandleScope exists.
-fn fill_typed_array(ta: &v8::ArrayBufferView) -> bool {
-    let ptr = ta.data() as *mut u8;
-    if ptr.is_null() {
+/// Largest request `crypto.getRandomValues` accepts, per the Web Crypto spec.
+const RANDOM_BYTES_MAX: usize = 65_536;
+
+fn fill_typed_array(scope: &v8::PinScope<'_, '_>, view: &v8::ArrayBufferView) -> bool {
+    let len = view.byte_length();
+    if len > RANDOM_BYTES_MAX {
         return false;
     }
-    let n = ta.byte_length();
-    let data = unsafe { std::slice::from_raw_parts_mut(ptr, n) };
-    getrandom::getrandom(data).is_ok()
+    let mut random = vec![0u8; len];
+    getrandom::getrandom(&mut random).is_ok() && crate::v8::bytes::write_view(scope, view, &random)
 }
 
 pub(crate) fn crypto_get_random_values(
@@ -109,7 +108,7 @@ pub(crate) fn crypto_get_random_values(
                     retval.set(arg);
                     return;
                 }
-                if fill_typed_array(&ta) {
+                if fill_typed_array(scope, &ta) {
                     retval.set(arg);
                 } else {
                     retval.set_undefined();

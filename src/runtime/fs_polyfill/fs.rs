@@ -60,13 +60,7 @@ pub(super) fn fs_read_file_sync(
                 }
             } else {
                 // Return as Uint8Array (Buffer-like)
-                let ab = v8::ArrayBuffer::new(scope, bytes.len());
-                let store = ab.get_backing_store();
-                for (i, byte) in bytes.iter().enumerate() {
-                    if let Some(cell) = store.get(i) {
-                        cell.set(*byte);
-                    }
-                }
+                let ab = crate::v8::bytes::array_buffer_copy(scope, &bytes);
                 if let Some(uint8array) = v8::Uint8Array::new(scope, ab, 0, bytes.len()) {
                     retval.set(uint8array.into());
                 } else {
@@ -236,13 +230,7 @@ pub(super) fn fs_read_file(
         match result {
             Ok(bytes) => {
                 // Create Uint8Array
-                let ab = v8::ArrayBuffer::new(scope, bytes.len());
-                let store = ab.get_backing_store();
-                for (i, byte) in bytes.iter().enumerate() {
-                    if let Some(cell) = store.get(i) {
-                        cell.set(*byte);
-                    }
-                }
+                let ab = crate::v8::bytes::array_buffer_copy(scope, &bytes);
                 let data = if let Some(uint8array) = v8::Uint8Array::new(scope, ab, 0, bytes.len())
                 {
                     uint8array.into()

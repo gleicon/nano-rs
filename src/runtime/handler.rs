@@ -70,31 +70,11 @@ fn execute_in_v8(
     vfs_bindings::set_current_vfs(Some(vfs_ref));
     vfs_bindings::set_current_env(std::collections::HashMap::new());
 
-    // v150 API: Create HandleScope using pin! + init pattern
-    // SAFETY: We transmute to erase lifetime constraints. This is sound because:
-    // 1. The HandleScope borrows from the isolate
-    // 2. The isolate lives for the entire function
-    // 3. All V8 operations complete before returning
-    // 4. Scopes are dropped in reverse order of creation
-    //
-    // CRITICAL FIX: scope_storage must outlive all V8 operations.
-    // We use explicit drops at the end to ensure correct drop order.
-    let isolate_ref = isolate.isolate();
+    let scope = std::pin::pin!(v8::HandleScope::new(isolate.isolate()));
+    let mut pinned_ref = scope.init();
 
-    // Create scope storage first - it must live the longest
-    let mut scope_storage = unsafe {
-        v8::HandleScope::new(std::mem::transmute::<_, &'static mut v8::Isolate>(
-            isolate_ref,
-        ))
-    };
-
-    // Use a macro-like block to capture the result, ensuring all V8 handles
-    // are converted to owned data before the scopes are dropped
+    // A labelled block so every early exit yields owned data before the scopes drop.
     let result: Result<NanoResponse> = 'v8_block: {
-        let scope_pin = unsafe { std::pin::Pin::new_unchecked(&mut scope_storage) };
-        let mut pinned_ref: v8::PinnedRef<v8::HandleScope> =
-            unsafe { std::mem::transmute(scope_pin.init()) };
-
         // Create context within the scope
         let v8_context = v8::Context::new(&mut pinned_ref, Default::default());
         v8_context.set_allow_generation_from_strings(false);
@@ -259,8 +239,6 @@ fn execute_in_v8(
         break 'v8_block final_result;
     };
 
-    // At this point, all V8 scopes have been dropped in the correct order
-    // (ctx_scope, then pinned_ref, then scope_storage)
     result
 }
 

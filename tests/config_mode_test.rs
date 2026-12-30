@@ -28,6 +28,7 @@ fn create_test_config() -> nano::config::NanoConfig {
         vfs_disk: None,
         vfs_s3: None,
         wasm_vm: None,
+        outbound: None,
     });
 
     nano::config::NanoConfig {
@@ -59,6 +60,7 @@ fn create_multi_app_config() -> nano::config::NanoConfig {
         vfs_disk: None,
         vfs_s3: None,
         wasm_vm: None,
+        outbound: None,
     });
 
     apps.push(nano::config::AppConfig {
@@ -78,6 +80,7 @@ fn create_multi_app_config() -> nano::config::NanoConfig {
         vfs_disk: None,
         vfs_s3: None,
         wasm_vm: None,
+        outbound: None,
     });
 
     nano::config::NanoConfig {
@@ -101,6 +104,7 @@ fn create_config_with_server(port: u16, host: &str) -> nano::config::NanoConfig 
         vfs_disk: None,
         vfs_s3: None,
         wasm_vm: None,
+        outbound: None,
     });
 
     nano::config::NanoConfig {

@@ -37,15 +37,7 @@ fn text_encoder_encode(
     let bytes = text.into_bytes();
 
     // Create ArrayBuffer and copy bytes
-    let ab = v8::ArrayBuffer::new(scope, bytes.len());
-    let store = ab.get_backing_store();
-
-    // Copy bytes into ArrayBuffer
-    for (i, byte) in bytes.iter().enumerate() {
-        if let Some(cell) = store.get(i) {
-            cell.set(*byte);
-        }
-    }
+    let ab = crate::v8::bytes::array_buffer_copy(scope, &bytes);
 
     // Create Uint8Array view
     if let Some(uint8array) = v8::Uint8Array::new(scope, ab, 0, bytes.len()) {
@@ -82,15 +74,7 @@ fn text_decoder_decode(
     // Try to extract bytes from Uint8Array
     let bytes = if arg.is_uint8_array() {
         let uint8array = arg.cast::<v8::Uint8Array>();
-        let length = uint8array.byte_length();
-        let mut vec = Vec::with_capacity(length);
-        for i in 0..length {
-            if let Some(val) = uint8array.get_index(scope, i as u32) {
-                if let Some(int) = val.to_integer(scope) {
-                    vec.push(int.value() as u8);
-                }
-            }
-        }
+        let vec = crate::v8::bytes::bytes_of(uint8array.into()).unwrap_or_default();
         vec
     } else if arg.is_array_buffer() {
         let arraybuffer = arg.cast::<v8::ArrayBuffer>();
@@ -110,6 +94,9 @@ fn text_decoder_decode(
     // Return as JS string
     if let Some(s) = v8::String::new(scope, &text) {
         retval.set(s.into());
+    } else if let Some(message) = v8::String::new(scope, "decoded text is too long") {
+        let error = v8::Exception::range_error(scope, message);
+        scope.throw_exception(error);
     }
 }
 

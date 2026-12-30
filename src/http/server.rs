@@ -47,9 +47,12 @@ fn build_wasm_vm_route(
         .wasm_vm
         .as_ref()
         .context("tab app has no `tab` manifest")?;
-    let image = manifest
+    let mut image = manifest
         .load_image(None)
         .with_context(|| format!("loading wasm-vm image for '{}'", app.hostname))?;
+    if let Some(config) = &app.outbound {
+        image.set_outbound(Arc::new(config.resolve(&app.hostname)?));
+    }
 
     // Respect the app's configured memory, floored at the tab minimum.
     let heap_limit_bytes =

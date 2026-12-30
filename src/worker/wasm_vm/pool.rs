@@ -526,7 +526,7 @@ fn capture_snapshot(id: u32, path: &std::path::Path, guest: &mut ResidentGuest) 
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
+            .custom_flags(nix::libc::O_NOFOLLOW)
             .open(&tmp)?;
         f.write_all(&bytes)?;
         f.sync_all()

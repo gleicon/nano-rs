@@ -885,8 +885,7 @@ mod tests {
         init_platform();
 
         let mut isolate = NanoIsolate::new().expect("Failed to create isolate");
-        // SAFETY: iso_ptr is valid for the duration of this test (isolate lives on the stack).
-        let iso_ptr: *mut v8::Isolate = &mut **isolate.isolate();
+        let handle = isolate.isolate().thread_safe_handle();
 
         v8::scope!(handle_scope, isolate.isolate());
         let context = v8::Context::new(handle_scope, Default::default());
@@ -904,9 +903,7 @@ mod tests {
             "one timeout must be pending before fire"
         );
 
-        unsafe {
-            (*iso_ptr).terminate_execution();
-        }
+        handle.terminate_execution();
 
         let tc_storage = v8::TryCatch::new(&mut *ctx_scope);
         let tc_pin = std::pin::pin!(tc_storage);
@@ -914,9 +911,7 @@ mod tests {
 
         fire_pending_timeouts(&mut *tc);
 
-        unsafe {
-            (*iso_ptr).cancel_terminate_execution();
-        }
+        handle.cancel_terminate_execution();
 
         assert_eq!(
             pending_timeout_count(),

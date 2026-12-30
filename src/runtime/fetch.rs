@@ -1,164 +1,23 @@
-//! fetch() JavaScript binding for outbound HTTP requests
+//! `fetch()` and the body methods of `Response`.
 //!
-//! This module provides the global fetch() function for JavaScript,
-//! enabling real HTTP requests via Promise-based async operations.
-//!
-//! # Architecture
-//!
-//! The fetch() implementation:
-//! 1. V8 callback extracts URL and options from JavaScript arguments
-//! 2. Makes HTTP request using reqwest (blocking call via pollster for simplicity)
-//! 3. Creates Response object with actual response data
-//! 4. Response methods (text, json, arrayBuffer) access stored response body
-//!
-//! # Security
-//!
-//! - URL validation blocks dangerous schemes (file://, ftp://, javascript://)
-//! - SSRF prevention blocks private/internal literal IPs and known internal hostnames
-//!   (DNS rebinding is not prevented — requires socket-level IP check after connect)
-//! - Response size limits prevent memory exhaustion
-//! - DNS rebinding protection (SsrfGuardResolver) blocks domains that resolve
-//!   to private IPs at connect-time — closes the gap validate_fetch_url() cannot
-//! - Timeout handling prevents hanging requests
-//!
-//! # DNS Rebinding Protection
-//!
-//! DNS rebinding lets an attacker own a public domain, serve a legitimate page,
-//! then rotate its DNS to a private IP (e.g. 192.168.1.1, 169.254.169.254).
-//! The browser re-resolves the name on the next request and the JS code can now
-//! reach internal services under the same origin.
-//!
-//! `validate_fetch_url()` only sees the hostname string — it cannot catch this.
-//! `SsrfGuardResolver` runs after DNS resolution and filters out any `SocketAddr`
-//! whose IP is in a private range, blocking the connection before TCP connect.
-//!
-//! Enabled by default. Disable only in isolated/trusted networks:
-//! ```json
-//! { "server": { "dns_rebinding_protection": false } }
-//! ```
-//!
-//! **Risk of disabling:** tenants can exfiltrate data from the host's internal
-//! network (cloud metadata at 169.254.169.254, internal APIs, etc.) via a
-//! domain they control that TTL-rotates to a private IP.
+//! This file only converts between JavaScript and Rust. What may be reached, how
+//! redirects are handled and where credentials are swapped in is decided in
+//! [`crate::outbound`].
 
+use crate::outbound::{self, Outbound, OutboundRequest, OutboundResponse, RedirectMode};
 use bytes::Bytes;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::Arc;
 
-/// Controls DNS rebinding protection globally. Default: true (enabled).
-/// Set once at startup via set_dns_rebinding_protection() before workers spawn.
+/// Refuse public names that resolve to internal addresses. Default: on.
 static DNS_REBINDING_PROTECTION: AtomicBool = AtomicBool::new(true);
 
 /// Set DNS rebinding protection. Call once before worker threads are created.
 pub fn set_dns_rebinding_protection(enabled: bool) {
     DNS_REBINDING_PROTECTION.store(enabled, Ordering::Relaxed);
-}
-
-/// Returns true if `ip` is private, loopback, link-local, or otherwise
-/// unreachable from the public internet. Used by both validate_fetch_url()
-/// (hostname-as-literal-IP check) and SsrfGuardResolver (post-DNS check).
-fn is_private_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(addr) => {
-            let o = addr.octets();
-            o[0] == 10                                        // 10.0.0.0/8
-                || (o[0] == 172 && (16..=31).contains(&o[1])) // 172.16.0.0/12
-                || (o[0] == 192 && o[1] == 168)               // 192.168.0.0/16
-                || o[0] == 127                                // 127.0.0.0/8 loopback
-                || (o[0] == 169 && o[1] == 254)               // 169.254.0.0/16 link-local
-                || o[0] == 0                                  // 0.0.0.0/8
-                || addr.is_broadcast()                        // 255.255.255.255
-                || (o[0] == 100 && (64..=127).contains(&o[1])) // 100.64.0.0/10 CGNAT
-        }
-        IpAddr::V6(addr) => {
-            // IPv4-mapped (::ffff:x.x.x.x) — is_loopback() returns false for these,
-            // so check the embedded IPv4 address instead.
-            if let Some(v4) = addr.to_ipv4_mapped() {
-                return is_private_ip(IpAddr::V4(v4));
-            }
-            let s = addr.segments();
-            addr.is_loopback()                    // ::1
-                || addr.is_multicast()            // ff00::/8
-                || (s[0] & 0xffc0) == 0xfe80      // fe80::/10 link-local
-                || (s[0] & 0xfe00) == 0xfc00 // fc00::/7  ULA
-        }
-    }
-}
-
-/// Custom reqwest DNS resolver that filters resolved IPs against the SSRF
-/// blocklist. This runs after the OS/system DNS lookup, before TCP connect —
-/// closing the DNS rebinding gap that URL-string inspection cannot catch.
-struct SsrfGuardResolver;
-
-impl reqwest::dns::Resolve for SsrfGuardResolver {
-    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
-        let host = name.as_str().to_owned();
-        Box::pin(async move {
-            let lookup = format!("{}:0", host);
-            let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host(&lookup)
-                .await
-                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?
-                .filter(|addr| !is_private_ip(addr.ip()))
-                .collect();
-
-            if addrs.is_empty() {
-                return Err(Box::new(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    format!(
-                        "SSRF blocked: '{}' resolved only to private/internal addresses \
-                         (DNS rebinding protection active)",
-                        host
-                    ),
-                ))
-                    as Box<dyn std::error::Error + Send + Sync>);
-            }
-
-            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
-        })
-    }
-}
-
-/// Validate fetch URL for SSRF. Returns parsed `url::Url` on success so the
-/// caller can hand it directly to reqwest without re-parsing.
-///
-/// Catches literal private IPs in the URL and known internal hostnames.
-/// For domains, SsrfGuardResolver provides the post-DNS rebinding check.
-fn validate_fetch_url(url_str: &str) -> Result<url::Url, String> {
-    let parsed = url::Url::parse(url_str).map_err(|e| format!("Invalid URL: {e}"))?;
-
-    match parsed.host() {
-        None => return Err("URL has no host".to_string()),
-        Some(url::Host::Ipv4(addr)) => {
-            if is_private_ip(IpAddr::V4(addr)) {
-                return Err(format!("SSRF blocked: private address {addr}"));
-            }
-        }
-        Some(url::Host::Ipv6(addr)) => {
-            if let Some(v4) = addr.to_ipv4_mapped() {
-                if is_private_ip(IpAddr::V4(v4)) {
-                    return Err(format!("SSRF blocked: private address {addr}"));
-                }
-            } else if is_private_ip(IpAddr::V6(addr)) {
-                return Err(format!("SSRF blocked: private address {addr}"));
-            }
-        }
-        Some(url::Host::Domain(domain)) => {
-            let lower = domain.to_ascii_lowercase();
-            let blocked = lower == "localhost"
-                || lower.ends_with(".local")
-                || lower.ends_with(".internal")
-                || lower.ends_with(".localdomain")
-                || lower == "metadata.google.internal"
-                || lower == "169.254.169.254";
-            if blocked {
-                return Err(format!("SSRF blocked: internal hostname {domain}"));
-            }
-        }
-    }
-    Ok(parsed)
 }
 
 /// Per-isolate fetch state
@@ -177,16 +36,7 @@ pub struct FetchState {
 impl FetchState {
     /// Create new fetch state for an isolate
     pub fn new() -> anyhow::Result<Self> {
-        let mut builder = reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
-            .connect_timeout(Duration::from_secs(10))
-            .pool_max_idle_per_host(10);
-
-        if DNS_REBINDING_PROTECTION.load(Ordering::Relaxed) {
-            builder = builder.dns_resolver(std::sync::Arc::new(SsrfGuardResolver));
-        }
-
-        let client = builder.build()?;
+        let client = crate::outbound::client(DNS_REBINDING_PROTECTION.load(Ordering::Relaxed))?;
 
         Ok(Self {
             client,
@@ -227,8 +77,16 @@ impl FetchState {
 
 // Thread-local storage for fetch state
 // Each worker thread has its own FetchState instance.
+/// Install the outbound policy for this worker thread. Call before `bind_all`.
+pub fn set_current_outbound(policy: Arc<Outbound>) {
+    OUTBOUND.with(|cell| *cell.borrow_mut() = Some(policy));
+}
+
 thread_local! {
     static FETCH_STATE: RefCell<Option<FetchState>> = RefCell::new(None);
+    /// Outbound policy of the app this thread serves. Unset means no access, so
+    /// a worker that forgets to install one fails closed.
+    static OUTBOUND: RefCell<Option<Arc<Outbound>>> = const { RefCell::new(None) };
 }
 
 /// Initialize fetch state for the current thread
@@ -239,17 +97,6 @@ pub fn init_fetch_state() -> anyhow::Result<()> {
             *state_ref = Some(FetchState::new()?);
         }
         Ok(())
-    })
-}
-
-/// Get the fetch state for the current thread
-fn with_fetch_state<F, R>(f: F) -> R
-where
-    F: FnOnce(&FetchState) -> R,
-{
-    FETCH_STATE.with(|state| {
-        let state_ref = state.borrow();
-        f(state_ref.as_ref().expect("Fetch state not initialized"))
     })
 }
 
@@ -277,314 +124,230 @@ pub fn bind_fetch(scope: &mut v8::PinnedRef<v8::HandleScope<()>>, context: v8::L
     }
 }
 
-/// V8 external data wrapper for response body
-///
-/// This stores the response body bytes in V8's external data,
-/// allowing Response methods (text, json, arrayBuffer) to access it.
-pub(crate) struct ResponseBodyData {
-    body: Bytes,
-}
-
-impl ResponseBodyData {
-    fn new(body: Bytes) -> Self {
-        Self { body }
-    }
-}
-
-/// V8 callback for fetch() function
+/// V8 callback for `fetch()`. Returns a promise, rejected on any failure.
 fn fetch_callback(
     scope: &mut v8::PinnedRef<v8::HandleScope>,
     args: v8::FunctionCallbackArguments,
     mut retval: v8::ReturnValue,
 ) {
-    tracing::debug!("fetch() callback invoked");
-
-    // Extract URL from arguments (first arg)
-    let url = if args.length() > 0 {
-        match args.get(0).to_string(scope) {
-            Some(s) => s.to_rust_string_lossy(scope),
-            None => {
-                reject_with_error(scope, &mut retval, "URL must be a string");
-                return;
-            }
-        }
-    } else {
-        reject_with_error(scope, &mut retval, "fetch() requires at least 1 argument");
+    let Some(resolver) = v8::PromiseResolver::new(scope) else {
         return;
     };
-
-    // Validate URL scheme
-    if url.starts_with("file://") || url.starts_with("ftp://") || url.starts_with("javascript:") {
-        reject_with_error(
-            scope,
-            &mut retval,
-            &format!(
-                "URL scheme not allowed: {}",
-                url.split("://").next().unwrap_or("")
-            ),
-        );
-        return;
-    }
-
-    // Validate URL for SSRF: block private/internal addresses.
-    // Returns the already-parsed url::Url so reqwest reuses it without re-parsing.
-    let parsed_url = match validate_fetch_url(&url) {
-        Ok(u) => u,
-        Err(err) => {
-            reject_with_error(scope, &mut retval, &err);
-            return;
+    retval.set(resolver.get_promise(scope).into());
+    let outcome = read_request(scope, &args)
+        .and_then(perform)
+        .and_then(|r| response_object(scope, r).ok_or_else(|| "could not build Response".into()));
+    match outcome {
+        Ok(response) => {
+            resolver.resolve(scope, response.into());
         }
-    };
-
-    // Parse options (second arg)
-    let mut method = "GET".to_string();
-    let mut headers_map: Vec<(String, String)> = Vec::new();
-    let mut body: Option<Bytes> = None;
-
-    if args.length() > 1 {
-        let options = args.get(1);
-        if let Some(obj) = options.to_object(scope) {
-            // Extract method
-            if let Some(method_key) = v8::String::new(scope, "method") {
-                if let Some(method_val) = obj.get(scope, method_key.into()) {
-                    if let Some(s) = method_val.to_string(scope) {
-                        method = s.to_rust_string_lossy(scope).to_uppercase();
-                    }
-                }
+        Err(message) => {
+            if let Some(text) = v8::String::new(scope, &message) {
+                let error = v8::Exception::type_error(scope, text);
+                resolver.reject(scope, error);
             }
-
-            // Extract headers
-            if let Some(headers_key) = v8::String::new(scope, "headers") {
-                if let Some(headers_val) = obj.get(scope, headers_key.into()) {
-                    if let Some(headers_obj) = headers_val.to_object(scope) {
-                        if let Some(keys) =
-                            headers_obj.get_own_property_names(scope, Default::default())
-                        {
-                            let len = keys.length();
-                            for i in 0..len {
-                                if let Some(key) = keys.get_index(scope, i) {
-                                    if let Some(key_str) = key.to_string(scope) {
-                                        let name = key_str.to_rust_string_lossy(scope);
-                                        if let Some(value) = headers_obj.get(scope, key.into()) {
-                                            if let Some(value_str) = value.to_string(scope) {
-                                                let value = value_str.to_rust_string_lossy(scope);
-                                                headers_map.push((name, value));
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Extract body
-            if let Some(body_key) = v8::String::new(scope, "body") {
-                if let Some(body_val) = obj.get(scope, body_key.into()) {
-                    if !body_val.is_null() && !body_val.is_undefined() {
-                        if let Some(s) = body_val.to_string(scope) {
-                            body = Some(Bytes::from(s.to_rust_string_lossy(scope)));
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // Make the HTTP request using the worker thread's Tokio runtime
-    // Get the runtime handle first
-    let rt_handle = match crate::worker::pool::with_worker_runtime(|rt| rt.clone()) {
-        Some(handle) => handle,
-        None => {
-            reject_with_error(
-                scope,
-                &mut retval,
-                "No Tokio runtime available. fetch() must be called from a worker thread.",
-            );
-            return;
-        }
-    };
-
-    // Now make the request with fetch state and runtime
-    let state_opt = FETCH_STATE.with(|s| s.borrow().as_ref().map(|_| ()));
-    if state_opt.is_none() {
-        reject_with_error(scope, &mut retval, "Fetch state not initialized");
-        return;
-    }
-
-    // Pause the CPU timer for the duration of the HTTP request.
-    // AsyncWaitGuard resumes the timer on drop — panic-safe.
-    let _cpu_wait = crate::data_plane::AsyncWaitGuard::begin();
-    let response_result: Result<(Bytes, Vec<(String, String)>, u16, String), String> =
-        with_fetch_state(|state| {
-            rt_handle.block_on(async {
-                let mut request_builder = state.client.request(
-                    reqwest::Method::from_bytes(method.as_bytes()).unwrap_or(reqwest::Method::GET),
-                    parsed_url,
-                );
-
-                // Add headers
-                for (name, value) in &headers_map {
-                    request_builder = request_builder.header(name, value);
-                }
-
-                // Add body if present
-                if let Some(body_data) = body {
-                    request_builder = request_builder.body(body_data);
-                }
-
-                // Execute request
-                match request_builder.send().await {
-                    Ok(resp) => {
-                        let status = resp.status().as_u16();
-                        let final_url = resp.url().to_string();
-                        tracing::debug!("fetch() response: status={}, url={}", status, final_url);
-
-                        // Extract headers
-                        let mut response_headers = Vec::new();
-                        for (name, value) in resp.headers() {
-                            if let Ok(val_str) = value.to_str() {
-                                response_headers.push((name.to_string(), val_str.to_string()));
-                            }
-                        }
-
-                        // Read response body
-                        match resp.bytes().await {
-                            Ok(body_bytes) => {
-                                tracing::debug!(
-                                    "fetch() response body: {} bytes",
-                                    body_bytes.len()
-                                );
-                                Ok((body_bytes, response_headers, status, final_url))
-                            }
-                            Err(e) => Err(format!("Failed to read response body: {}", e)),
-                        }
-                    }
-                    Err(e) => {
-                        tracing::error!("fetch() request failed: {}", e);
-                        Err(format!("Request failed: {}", e))
-                    }
-                }
-            })
-        });
-    drop(_cpu_wait); // explicit drop for clarity; timer resumes here
-
-    // Create Response object
-    match response_result {
-        Ok((body_bytes, response_headers, status, final_url)) => {
-            // Store values we need before moving into the Box
-            let body_len = body_bytes.len();
-            let body_clone_for_ab = body_bytes.clone();
-            let url_str = final_url.clone();
-            let headers_for_iter = response_headers.clone();
-
-            let response_data = Box::new(ResponseBodyData::new(body_bytes));
-
-            // Create Response object
-            let obj = v8::Object::new(scope);
-
-            // Store response data as external
-            let external =
-                v8::External::new(scope, Box::into_raw(response_data) as *mut std::ffi::c_void);
-            let external_key = v8::String::new(scope, "__response_data").unwrap();
-            obj.set(scope, external_key.into(), external.into());
-
-            // Set status property
-            let status_key = v8::String::new(scope, "status").unwrap();
-            let status_val = v8::Number::new(scope, status as f64);
-            obj.set(scope, status_key.into(), status_val.into());
-
-            // Set ok property (status 200-299)
-            let ok_key = v8::String::new(scope, "ok").unwrap();
-            let ok_val = v8::Boolean::new(scope, status >= 200 && status < 300);
-            obj.set(scope, ok_key.into(), ok_val.into());
-
-            // Set url property
-            let url_key = v8::String::new(scope, "url").unwrap();
-            let url_val = v8::String::new(scope, &url_str).unwrap();
-            obj.set(scope, url_key.into(), url_val.into());
-
-            // Set statusText property
-            let status_text_key = v8::String::new(scope, "statusText").unwrap();
-            let status_text_val = v8::String::new(
-                scope,
-                if status >= 200 && status < 300 {
-                    "OK"
-                } else {
-                    "Error"
-                },
-            )
-            .unwrap();
-            obj.set(scope, status_text_key.into(), status_text_val.into());
-
-            // Create headers object
-            let headers_key = v8::String::new(scope, "headers").unwrap();
-            let headers_obj = v8::Object::new(scope);
-            for (name, value) in &headers_for_iter {
-                let key = v8::String::new(scope, name).unwrap();
-                let val = v8::String::new(scope, value).unwrap();
-                headers_obj.set(scope, key.into(), val.into());
-            }
-            obj.set(scope, headers_key.into(), headers_obj.into());
-
-            // Create body as Uint8Array
-            let body_key = v8::String::new(scope, "body").unwrap();
-            let ab = v8::ArrayBuffer::new(scope, body_len);
-            // Copy data into ArrayBuffer
-            if let Some(data_ptr) = ab.data() {
-                // SAFETY: data_ptr from V8 ArrayBuffer backing store; valid, exclusively owned, and body_len bytes long
-                let data = unsafe {
-                    std::slice::from_raw_parts_mut(data_ptr.as_ptr() as *mut u8, body_len)
-                };
-                data.copy_from_slice(&body_clone_for_ab);
-            }
-            let uint8_array = v8::Uint8Array::new(scope, ab, 0, body_len).unwrap();
-            obj.set(scope, body_key.into(), uint8_array.into());
-
-            // Add text() method
-            let text_key = v8::String::new(scope, "text").unwrap();
-            if let Some(text_fn) = v8::Function::new(scope, response_text_callback) {
-                obj.set(scope, text_key.into(), text_fn.into());
-            }
-
-            // Add json() method
-            let json_key = v8::String::new(scope, "json").unwrap();
-            if let Some(json_fn) = v8::Function::new(scope, response_json_callback) {
-                obj.set(scope, json_key.into(), json_fn.into());
-            }
-
-            // Add arrayBuffer() method
-            let array_buffer_key = v8::String::new(scope, "arrayBuffer").unwrap();
-            if let Some(array_buffer_fn) = v8::Function::new(scope, response_arraybuffer_callback) {
-                obj.set(scope, array_buffer_key.into(), array_buffer_fn.into());
-            }
-
-            retval.set(obj.into());
-        }
-        Err(ref error_msg) => {
-            reject_with_error(scope, &mut retval, error_msg.as_str());
         }
     }
 }
 
-/// Helper to get response data from JavaScript object
-pub(crate) fn get_response_data(
+fn get<'s>(
+    scope: &v8::PinScope<'s, '_>,
+    object: v8::Local<v8::Object>,
+    name: &str,
+) -> Option<v8::Local<'s, v8::Value>> {
+    let key = v8::String::new(scope, name)?;
+    object.get(scope, key.into()).filter(|v| !v.is_null_or_undefined())
+}
+
+fn text(scope: &v8::PinScope<'_, '_>, value: v8::Local<v8::Value>) -> Option<String> {
+    Some(value.to_string(scope)?.to_rust_string_lossy(scope))
+}
+
+/// Read `fetch(url | request, options)` into a request.
+fn read_request(
     scope: &mut v8::PinnedRef<v8::HandleScope>,
-    this: v8::Local<v8::Object>,
-) -> Option<&'static ResponseBodyData> {
-    let external_key = v8::String::new(scope, "__response_data").unwrap();
-    if let Some(external_val) = this.get(scope, external_key.into()) {
-        if external_val.is_external() {
-            let external = external_val.cast::<v8::External>();
-            let ptr = external.value() as *mut ResponseBodyData;
-            // SAFETY: ptr points to a Box<ResponseBodyData> stored as a V8 External on `this`.
-            // `this` is stack-rooted in the current V8 scope, keeping the External and its
-            // backing Box alive. Callers must not store the returned reference past the scope.
-            return unsafe { ptr.as_ref() };
+    args: &v8::FunctionCallbackArguments,
+) -> Result<OutboundRequest, String> {
+    if args.length() == 0 {
+        return Err("fetch() requires at least 1 argument".into());
+    }
+    let input = args.get(0);
+    // A Request carries its own url and options; explicit options win.
+    let request = v8::Local::<v8::Object>::try_from(input)
+        .ok()
+        .filter(|o| get(scope, *o, "url").is_some());
+    let url = match request.and_then(|r| get(scope, r, "url")) {
+        Some(url) => url,
+        None => input,
+    };
+    let url = text(scope, url).ok_or("URL must be a string")?;
+    let url = url::Url::parse(&url).map_err(|e| format!("Invalid URL: {e}"))?;
+
+    let options = args.get(1).to_object(scope).filter(|_| args.get(1).is_object());
+    let sources = [options, request];
+    let option = |scope: &v8::PinScope<'_, '_>, name: &str| -> Option<String> {
+        let value = sources.iter().flatten().find_map(|o| get(scope, *o, name))?;
+        text(scope, value)
+    };
+
+    let method = option(scope, "method").unwrap_or_else(|| "GET".into()).to_ascii_uppercase();
+    if matches!(method.as_str(), "CONNECT" | "TRACE" | "TRACK") {
+        return Err(format!("method {method} is not allowed"));
+    }
+    let method = reqwest::Method::from_bytes(method.as_bytes())
+        .map_err(|_| format!("invalid method {method:?}"))?;
+    let redirect = match option(scope, "redirect").as_deref() {
+        None | Some("follow") => RedirectMode::Follow,
+        Some("manual") => RedirectMode::Manual,
+        Some("error") => RedirectMode::Error,
+        Some(other) => return Err(format!("invalid redirect mode {other:?}")),
+    };
+    let headers = match sources.iter().flatten().find_map(|o| get(scope, *o, "headers")) {
+        Some(headers) => read_headers(scope, headers)?,
+        None => HeaderMap::new(),
+    };
+    let body = match sources.iter().flatten().find_map(|o| get(scope, *o, "body")) {
+        Some(body) => match crate::v8::bytes::bytes_of(body) {
+            Some(bytes) => Bytes::from(bytes),
+            None => Bytes::from(text(scope, body).ok_or("body is not readable")?),
+        },
+        None => Bytes::new(),
+    };
+    if !body.is_empty() && matches!(method, reqwest::Method::GET | reqwest::Method::HEAD) {
+        return Err(format!("a {method} request cannot have a body"));
+    }
+    Ok(OutboundRequest { method, url, headers, body, redirect })
+}
+
+/// Headers from a plain object, a `Headers` instance or `[[name, value]]`.
+fn read_headers(
+    scope: &mut v8::PinnedRef<v8::HandleScope>,
+    value: v8::Local<v8::Value>,
+) -> Result<HeaderMap, String> {
+    let mut out = HeaderMap::new();
+    let mut add = |name: String, value: String| -> Result<(), String> {
+        let bad = || format!("invalid header {name:?}");
+        let key = HeaderName::from_bytes(name.as_bytes()).map_err(|_| bad())?;
+        let value = HeaderValue::from_bytes(value.trim().as_bytes()).map_err(|_| bad())?;
+        out.append(key, value);
+        Ok(())
+    };
+    if let Ok(pairs) = v8::Local::<v8::Array>::try_from(value) {
+        for i in 0..pairs.length() {
+            let pair = pairs
+                .get_index(scope, i)
+                .and_then(|p| v8::Local::<v8::Array>::try_from(p).ok())
+                .ok_or("headers must be [name, value] pairs")?;
+            let name = pair.get_index(scope, 0).and_then(|v| text(scope, v));
+            let value = pair.get_index(scope, 1).and_then(|v| text(scope, v));
+            let (Some(name), Some(value)) = (name, value) else {
+                return Err("headers must be [name, value] pairs".into());
+            };
+            add(name, value)?;
+        }
+        return Ok(out);
+    }
+    let Some(object) = value.to_object(scope) else {
+        return Ok(out);
+    };
+    // A Headers instance keeps its entries on an inner object.
+    let object = get(scope, object, "__headers__")
+        .and_then(|inner| inner.to_object(scope))
+        .unwrap_or(object);
+    let Some(names) = object.get_own_property_names(scope, Default::default()) else {
+        return Ok(out);
+    };
+    for i in 0..names.length() {
+        let Some(key) = names.get_index(scope, i) else { continue };
+        let Some(value) = object.get(scope, key) else { continue };
+        if value.is_function() {
+            continue;
+        }
+        if let (Some(name), Some(value)) = (text(scope, key), text(scope, value)) {
+            add(name, value)?;
         }
     }
-    None
+    Ok(out)
+}
+
+/// Run the request on the worker's runtime, blocking this isolate's thread.
+fn perform(request: OutboundRequest) -> Result<OutboundResponse, String> {
+    let policy = OUTBOUND
+        .with(|cell| cell.borrow().clone())
+        .ok_or("outbound access is not configured for this worker")?;
+    let runtime = crate::worker::pool::with_worker_runtime(|rt| rt.clone())
+        .ok_or("fetch() must be called from a worker thread")?;
+    let client = FETCH_STATE
+        .with(|state| state.borrow().as_ref().map(|s| s.client().clone()))
+        .ok_or("fetch state not initialized")?;
+    // Waiting on the network does not count as CPU time. Resumes on drop.
+    let _cpu_wait = crate::data_plane::AsyncWaitGuard::begin();
+    runtime.block_on(outbound::send(&client, &policy, request))
+}
+
+fn response_object<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    response: OutboundResponse,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let object = v8::Object::new(scope);
+    let ok = (200..300).contains(&response.status);
+    let reason = reqwest::StatusCode::from_u16(response.status)
+        .ok()
+        .and_then(|s| s.canonical_reason())
+        .unwrap_or("");
+    let headers = v8::Object::new(scope);
+    for name in response.headers.keys() {
+        let joined = response
+            .headers
+            .get_all(name)
+            .iter()
+            .map(|v| String::from_utf8_lossy(v.as_bytes()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let key = v8::String::new(scope, name.as_str())?;
+        let value = v8::String::new(scope, &joined)?;
+        headers.set(scope, key.into(), value.into());
+    }
+    let status = v8::Integer::new(scope, response.status as i32);
+    let ok = v8::Boolean::new(scope, ok);
+    let url = v8::String::new(scope, response.url.as_str())?;
+    let reason = v8::String::new(scope, reason)?;
+    let body = crate::v8::bytes::uint8_array_from(scope, response.body)?;
+    let text = v8::Function::new(scope, response_text_callback)?;
+    let json = v8::Function::new(scope, response_json_callback)?;
+    let array_buffer = v8::Function::new(scope, response_arraybuffer_callback)?;
+    let fields: [(&str, v8::Local<v8::Value>); 9] = [
+        ("status", status.into()),
+        ("ok", ok.into()),
+        ("url", url.into()),
+        ("statusText", reason.into()),
+        ("headers", headers.into()),
+        ("body", body.into()),
+        ("text", text.into()),
+        ("json", json.into()),
+        ("arrayBuffer", array_buffer.into()),
+    ];
+    for (name, value) in fields {
+        let key = v8::String::new(scope, name)?;
+        object.set(scope, key.into(), value);
+    }
+    Some(object)
+}
+
+/// The bytes of `this.body`: binary bodies as they are, anything else as text.
+fn body_bytes(
+    scope: &mut v8::PinnedRef<v8::HandleScope>,
+    this: v8::Local<v8::Object>,
+) -> Option<Vec<u8>> {
+    let key = v8::String::new(scope, "body")?;
+    let body = this.get(scope, key.into())?;
+    if body.is_null_or_undefined() {
+        return None;
+    }
+    if let Some(bytes) = crate::v8::bytes::bytes_of(body) {
+        return Some(bytes);
+    }
+    Some(body.to_string(scope)?.to_rust_string_lossy(scope).into_bytes())
 }
 
 /// Callback for Response.text()
@@ -593,30 +356,11 @@ pub fn response_text_callback(
     args: v8::FunctionCallbackArguments,
     mut retval: v8::ReturnValue,
 ) {
-    let this = args.this();
-    // First try to get data from external response data (fetch() responses)
-    if let Some(data) = get_response_data(scope, this) {
-        let text = String::from_utf8_lossy(&data.body);
-        let result = v8::String::new(scope, &text).unwrap();
-        retval.set(result.into());
-        return;
+    let bytes = body_bytes(scope, args.this()).unwrap_or_default();
+    match v8::String::new(scope, &String::from_utf8_lossy(&bytes)) {
+        Some(text) => retval.set(text.into()),
+        None => reject_with_error(scope, &mut retval, "Response body is too large for a string"),
     }
-
-    // Fall back to body property for manually created Response objects
-    let body_key = v8::String::new(scope, "body").unwrap();
-    if let Some(body_val) = this.get(scope, body_key.into()) {
-        if !body_val.is_null() && !body_val.is_undefined() {
-            if let Some(body_str) = body_val.to_string(scope) {
-                let text = body_str.to_rust_string_lossy(scope);
-                let result = v8::String::new(scope, &text).unwrap();
-                retval.set(result.into());
-                return;
-            }
-        }
-    }
-
-    // Return empty string if no body
-    retval.set(v8::String::new(scope, "").unwrap().into());
 }
 
 /// Callback for Response.json()
@@ -625,37 +369,15 @@ pub fn response_json_callback(
     args: v8::FunctionCallbackArguments,
     mut retval: v8::ReturnValue,
 ) {
-    let this = args.this();
-    let text = if let Some(data) = get_response_data(scope, this) {
-        // Get data from external response data (fetch() responses)
-        String::from_utf8_lossy(&data.body).to_string()
-    } else {
-        // Fall back to body property for manually created Response objects
-        let body_key = v8::String::new(scope, "body").unwrap();
-        if let Some(body_val) = this.get(scope, body_key.into()) {
-            if !body_val.is_null() && !body_val.is_undefined() {
-                if let Some(body_str) = body_val.to_string(scope) {
-                    body_str.to_rust_string_lossy(scope).to_string()
-                } else {
-                    retval.set_undefined();
-                    return;
-                }
-            } else {
-                retval.set_undefined();
-                return;
-            }
-        } else {
-            retval.set_undefined();
-            return;
-        }
+    let Some(bytes) = body_bytes(scope, args.this()) else {
+        retval.set_undefined();
+        return;
     };
-
-    // Parse the JSON
-    let json_str = v8::String::new(scope, &text).unwrap();
-    if let Some(json) = v8::json::parse(scope, json_str.into()) {
-        retval.set(json);
-    } else {
-        reject_with_error(scope, &mut retval, "Invalid JSON");
+    let parsed = v8::String::new(scope, &String::from_utf8_lossy(&bytes))
+        .and_then(|text| v8::json::parse(scope, text));
+    match parsed {
+        Some(json) => retval.set(json),
+        None => reject_with_error(scope, &mut retval, "Invalid JSON"),
     }
 }
 
@@ -665,40 +387,11 @@ pub fn response_arraybuffer_callback(
     args: v8::FunctionCallbackArguments,
     mut retval: v8::ReturnValue,
 ) {
-    let this = args.this();
-    let body_bytes: Bytes = if let Some(data) = get_response_data(scope, this) {
-        // Get data from external response data (fetch() responses)
-        data.body.clone()
-    } else {
-        // Fall back to body property for manually created Response objects
-        let body_key = v8::String::new(scope, "body").unwrap();
-        if let Some(body_val) = this.get(scope, body_key.into()) {
-            if !body_val.is_null() && !body_val.is_undefined() {
-                if let Some(body_str) = body_val.to_string(scope) {
-                    Bytes::from(body_str.to_rust_string_lossy(scope).into_bytes())
-                } else {
-                    Bytes::new()
-                }
-            } else {
-                Bytes::new()
-            }
-        } else {
-            Bytes::new()
-        }
-    };
-
-    let ab = v8::ArrayBuffer::new(scope, body_bytes.len());
-    if let Some(data_ptr) = ab.data() {
-        // SAFETY: data_ptr from V8 ArrayBuffer backing store; valid, exclusively owned, and body_bytes.len() bytes long
-        let dest = unsafe {
-            std::slice::from_raw_parts_mut(data_ptr.as_ptr() as *mut u8, body_bytes.len())
-        };
-        dest.copy_from_slice(&body_bytes);
-    }
-    retval.set(ab.into());
+    let bytes = body_bytes(scope, args.this()).unwrap_or_default();
+    retval.set(crate::v8::bytes::array_buffer_from(scope, bytes).into());
 }
 
-/// Reject with an error
+/// Return a TypeError value from a body method
 fn reject_with_error(
     scope: &mut v8::PinnedRef<v8::HandleScope>,
     retval: &mut v8::ReturnValue,

@@ -139,43 +139,14 @@ fn extract_bytes_arg(
     }
     let arg = args.get(index);
 
-    // Try Uint8Array first (before string, since Uint8Array.toString() returns array representation)
-    if let Ok(uint8array) = arg.try_cast::<v8::Uint8Array>() {
-        let length = uint8array.byte_length();
-        let mut vec = Vec::with_capacity(length);
-        for i in 0..length {
-            if let Some(val) = uint8array.get_index(scope, i as u32) {
-                if let Some(int) = val.to_integer(scope) {
-                    vec.push(int.value() as u8);
-                }
-            }
-        }
-        return Some(vec);
-    }
-
-    // Try ArrayBuffer
-    if let Ok(arraybuffer) = arg.try_cast::<v8::ArrayBuffer>() {
-        let store = arraybuffer.get_backing_store();
-        let length = arraybuffer.byte_length();
-        let bytes: Vec<u8> = (0..length)
-            .filter_map(|i| store.get(i).map(|cell| cell.get()))
-            .collect();
+    // Binary values first: their toString() lists numbers.
+    if let Some(bytes) = crate::v8::bytes::bytes_of(arg) {
         return Some(bytes);
     }
 
     // Try plain Array (e.g. Buffer.from([0xde, 0xad]))
-    if arg.is_array() {
-        let arr = arg.cast::<v8::Array>();
-        let len = arr.length() as usize;
-        let mut vec = Vec::with_capacity(len);
-        for i in 0..len {
-            if let Some(val) = arr.get_index(scope, i as u32) {
-                if let Some(n) = val.to_integer(scope) {
-                    vec.push((n.value() & 0xFF) as u8);
-                }
-            }
-        }
-        return Some(vec);
+    if let Ok(items) = v8::Local::<v8::Array>::try_from(arg) {
+        return crate::v8::bytes::bytes_from_items(scope, items);
     }
 
     // Try string last (for text data)

@@ -503,6 +503,7 @@ mod tests {
                 vfs_disk: None,
                 vfs_s3: None,
                 wasm_vm: None,
+                outbound: None,
             },
         );
         let registry = Arc::new(RwLock::new(AppRegistry::new(apps)));

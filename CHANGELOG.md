@@ -3,6 +3,53 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+
+- **Heap exhaustion killed the whole process.** The near-heap-limit callback read a
+  boxed closure as the wrong type and asked V8 for no extra room, so one tenant's
+  allocation loop took every tenant down. The isolate is now terminated, answers
+  503 and is recycled.
+- **Tenant code could read host memory.** `CryptoKey` and `fetch()` responses kept
+  raw pointers in ordinary JS properties, and one could be passed off as the other.
+  Keys now live in Rust behind a V8 private symbol; bodies are plain V8 buffers.
+  Both were also leaked for the life of the process.
+- **`fetch()` followed redirects to internal addresses**, including cloud metadata.
+  Every hop is now checked.
+- `Buffer.alloc(1e18)` and similar aborted the process. Sizes are capped at 256 MB.
+- A module's top-level code had no CPU limit and could hold a worker forever. It
+  now has one second.
+- Typed arrays and WebAssembly memory count towards `memory_mb`.
+- Tenants can no longer set `Host` on outbound requests, and response bodies are
+  capped at 32 MB.
+- A wasm-vm guest could grow host memory by repeating a DNS lookup. An allowed name
+  now maps to a fixed stand-in address and is resolved when the connection opens,
+  so a rule admits that name rather than everything behind its IP.
+- The admin API returns `[redacted]` for `env_vars` values.
+- `unsafe` is denied crate-wide. Two reviewed blocks remain, both in callbacks V8
+  makes into nano (`v8/module.rs`, `v8/heap_guard.rs`), down from about 60 uses.
+
+### Added
+
+- `outbound`: one allow list for JS and wasm-vm apps, and secrets that tenant code
+  can use but never read. See `docs/OUTBOUND.md`.
+
+### Changed
+
+- `fetch()` returns a real promise and rejects on failure; it used to return an
+  `Error` object. It accepts `Headers`, `Request` and binary bodies, and honours
+  `redirect`.
+- A binary body returned from a handler is sent as bytes, not as a list of numbers.
+- `fetch()` ignores `HTTP(S)_PROXY`: a proxy resolves names out of nano's sight.
+- The `dns` preset is gone from the wasm-vm egress example; name rules never
+  needed it.
+
+### Deprecated
+
+- `wasm_vm.network`, and open outbound access for JS apps without `outbound`. Both
+  go away in 3.0.
+
 ## [2.16.15] - 2026-12-21
 
 ### Security

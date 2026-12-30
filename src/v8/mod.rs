@@ -10,6 +10,8 @@
 //!
 //! Reference: AP-02 from Zig version (prod.md)
 
+pub(crate) mod bytes;
+pub mod heap_guard;
 pub mod abstractions;
 pub mod context;
 pub mod isolate;

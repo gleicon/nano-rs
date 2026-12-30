@@ -114,7 +114,7 @@ Full HTTP server and client implementation:
 | Fresh context per request | Implemented | New V8 context per request for isolation |
 | Outbound HTTP fetch | Implemented | reqwest client with connection pooling |
 | Timeout handling | Implemented | Per-app request timeout (`limits.timeout_secs`, default 30s) |
-| Redirect handling | Implemented | Follows redirects (reqwest default policy) |
+| Redirect handling | Implemented | Follows up to 10, checking each hop |
 | Outbound fetch response cap | Implemented | 100MB (fixed) — oversized responses rejected |
 | WebSocket upgrade | Implemented | v2.1.x |
 | WebSocketPair API | Implemented | Cloudflare Workers compatible; accept/send/close/addEventListener |
@@ -212,7 +212,8 @@ restore an isolate from a baked heap blob. See
 
 - Per-isolate VFS namespaces prevent filesystem escape
 - Path traversal blocked (".." sequences rejected)
-- SSRF prevention blocks private/internal IPs (RFC1918, loopback, link-local, IPv4-mapped IPv6) and internal hostnames
+- SSRF prevention blocks internal addresses and names on every redirect hop
+- Outbound allow list and credentials tenant code can use but not read ([docs/OUTBOUND.md](docs/OUTBOUND.md))
 - Dangerous headers filtered (Content-Length, Host, etc.)
 - URL scheme restricted to http/https only
 - Request timeouts enforced per-isolate

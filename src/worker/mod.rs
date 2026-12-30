@@ -236,9 +236,11 @@ pub struct HandlerTask {
     pub ws: Option<WsChannels>,
 }
 
-// Safety: NanoRequest is Clone + contains String/Bytes which are Send
-// This explicit impl documents and verifies the Send contract
-unsafe impl Send for HandlerTask {}
+// Checked by the compiler rather than asserted: every field must really be `Send`.
+const _: fn() = || {
+    fn assert_send<T: Send>() {}
+    assert_send::<HandlerTask>();
+};
 
 impl HandlerTask {
     /// Create a new handler task

@@ -234,30 +234,24 @@ pub struct CpuTimeoutGuard {
     should_stop: Arc<AtomicBool>,
     terminated: Arc<AtomicBool>,
     timer_thread: Option<std::thread::JoinHandle<()>>,
-    isolate_ptr: *mut v8::Isolate,
+    isolate: v8::IsolateHandle,
+    /// Registers a flag in this thread's locals, so it must stay on this thread.
+    _not_send: std::marker::PhantomData<*mut ()>,
 }
 
 impl CpuTimeoutGuard {
-    pub fn new(isolate: &mut v8::Isolate, limit_ms: u32) -> Self {
-        let isolate_ptr: *mut v8::Isolate = isolate as *mut _;
+    pub fn new(isolate: &v8::Isolate, limit_ms: u32) -> Self {
+        let isolate = isolate.thread_safe_handle();
         let is_async_waiting = Arc::new(AtomicBool::new(false));
         let should_stop = Arc::new(AtomicBool::new(false));
         let terminated = Arc::new(AtomicBool::new(false));
 
-        // Cast to usize so the closure is Send. The pointer is valid for the timer
-        // thread's entire lifetime because Drop joins the thread before the isolate
-        // can be destroyed. V8's terminate_execution is safe to call from any thread.
-        let isolate_usize = isolate_ptr as usize;
+        // The handle may be used from any thread and is inert once the isolate is gone.
+        let timer_handle = isolate.clone();
         let term_clone = terminated.clone();
         let on_expire = move || {
             term_clone.store(true, Ordering::SeqCst);
-            let ptr = isolate_usize as *mut v8::Isolate;
-            // SAFETY: see above.
-            unsafe {
-                if let Some(iso) = ptr.as_ref() {
-                    iso.terminate_execution();
-                }
-            }
+            timer_handle.terminate_execution();
             crate::metrics::METRICS.record_cpu_timeout();
         };
 
@@ -279,7 +273,8 @@ impl CpuTimeoutGuard {
             should_stop,
             terminated,
             timer_thread: Some(timer_thread),
-            isolate_ptr,
+            isolate,
+            _not_send: std::marker::PhantomData,
         }
     }
 
@@ -307,18 +302,10 @@ impl Drop for CpuTimeoutGuard {
             let _ = thread.join();
         }
         if self.terminated.load(Ordering::SeqCst) {
-            // SAFETY: this drop runs on the worker thread that owns the isolate.
-            unsafe {
-                if let Some(isolate) = self.isolate_ptr.as_mut() {
-                    isolate.cancel_terminate_execution();
-                }
-            }
+            self.isolate.cancel_terminate_execution();
         }
     }
 }
-
-// CpuTimeoutGuard is !Send + !Sync because it holds `isolate_ptr: *mut v8::Isolate`.
-// No explicit impl needed — the compiler derives it from the raw pointer field.
 
 #[cfg(test)]
 mod tests {

@@ -131,54 +131,17 @@ impl CpuTimeSnapshot {
     }
 }
 
-/// Platform-specific CPU time retrieval
-///
-/// Returns thread CPU time in microseconds, or None if not available.
-#[cfg(target_os = "linux")]
+/// CPU time consumed by the calling thread in microseconds, or `None` where the
+/// platform has no per-thread CPU clock.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn get_thread_cpu_time_us() -> Option<u64> {
-    use libc::{clock_gettime, timespec, CLOCK_THREAD_CPUTIME_ID};
-
-    let mut ts: timespec = unsafe { std::mem::zeroed() };
-    let result = unsafe { clock_gettime(CLOCK_THREAD_CPUTIME_ID, &mut ts) };
-
-    if result == 0 {
-        // Convert seconds + nanoseconds to microseconds
-        let micros = (ts.tv_sec as u64) * 1_000_000 + (ts.tv_nsec as u64) / 1000;
-        Some(micros)
-    } else {
-        None
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn get_thread_cpu_time_us() -> Option<u64> {
-    // On macOS, we use getrusage with RUSAGE_THREAD (Linux 2.6.26+) equivalent
-    // macOS doesn't have thread-specific getrusage, so we use RUSAGE_SELF
-    // and note that this gives process-wide CPU time, not thread-specific
-    // For true thread-specific CPU time on macOS, we'd need mach APIs with
-    // proper bindings - this is a best-effort implementation
-    use libc::{getrusage, rusage, RUSAGE_SELF};
-
-    unsafe {
-        let mut usage: rusage = std::mem::zeroed();
-        let result = getrusage(RUSAGE_SELF, &mut usage);
-
-        if result == 0 {
-            // ru_utime and ru_stime are timeval with seconds and microseconds
-            let user_us =
-                (usage.ru_utime.tv_sec as u64) * 1_000_000 + (usage.ru_utime.tv_usec as u64);
-            let sys_us =
-                (usage.ru_stime.tv_sec as u64) * 1_000_000 + (usage.ru_stime.tv_usec as u64);
-            Some(user_us + sys_us)
-        } else {
-            None
-        }
-    }
+    use nix::time::{clock_gettime, ClockId};
+    let ts = clock_gettime(ClockId::CLOCK_THREAD_CPUTIME_ID).ok()?;
+    Some(ts.tv_sec() as u64 * 1_000_000 + ts.tv_nsec() as u64 / 1000)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn get_thread_cpu_time_us() -> Option<u64> {
-    // Fallback: not supported on this platform
     None
 }
 

@@ -40,13 +40,7 @@ pub(crate) fn subtle_digest(
     match crate::runtime::crypto::SubtleCrypto::digest(&algorithm, &data) {
         Ok(hash_bytes) => {
             // Create ArrayBuffer from hash bytes
-            let ab = v8::ArrayBuffer::new(scope, hash_bytes.len());
-            let store = ab.get_backing_store();
-            for (i, byte) in hash_bytes.iter().enumerate() {
-                if let Some(cell) = store.get(i) {
-                    cell.set(*byte);
-                }
-            }
+            let ab = crate::v8::bytes::array_buffer_copy(scope, &hash_bytes);
 
             // Return Promise.resolve(ArrayBuffer)
             let global = scope.get_current_context().global(scope);

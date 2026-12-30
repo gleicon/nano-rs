@@ -59,13 +59,7 @@ pub(crate) fn subtle_sign(
     match result {
         Ok(signature) => {
             // Create ArrayBuffer and return
-            let ab = v8::ArrayBuffer::new(scope, signature.len());
-            let store = ab.get_backing_store();
-            for (i, byte) in signature.iter().enumerate() {
-                if let Some(cell) = store.get(i) {
-                    cell.set(*byte);
-                }
-            }
+            let ab = crate::v8::bytes::array_buffer_copy(scope, &signature);
             retval.set(ab.into());
         }
         Err(e) => {

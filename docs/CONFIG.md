@@ -207,7 +207,7 @@ Each app object configures one hosted application.
 ### env_vars
 - **Type:** object (string → string)
 - **Default:** `{}`
-- **Description:** The app's environment and secrets, exposed to the app as `Nano.env`. Not a place for runtime feature flags (use `compat` for the JS flavor).
+- **Description:** The app's environment, exposed to the app as `Nano.env`. Tenant code can read these values; for API credentials use `outbound.secrets` ([OUTBOUND.md](OUTBOUND.md)). Not a place for runtime feature flags (use `compat` for the JS flavor).
 
 ### limits
 - **Type:** object

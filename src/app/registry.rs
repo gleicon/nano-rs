@@ -180,6 +180,7 @@ mod tests {
             vfs_disk: None,
             vfs_s3: None,
             wasm_vm: None,
+            outbound: None,
         }
     }
 
@@ -302,6 +303,7 @@ mod tests {
             vfs_disk: None,
             vfs_s3: None,
             wasm_vm: None,
+            outbound: None,
         };
 
         let mut registry = AppRegistry::default();

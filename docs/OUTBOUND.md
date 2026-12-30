@@ -1,0 +1,83 @@
+# Outbound access and credentials
+
+One section per app decides what its code can reach. It works the same for JS
+workers and wasm-vm guests.
+
+```json
+{
+  "hostname": "agent.example.com",
+  "entrypoint": "./agent.js",
+  "outbound": {
+    "allow": ["registry.npmjs.org", "db.example.com:5432"],
+    "secrets": {
+      "GITHUB_TOKEN": { "host": "api.github.com", "env": "NANO_GITHUB_TOKEN" }
+    }
+  }
+}
+```
+
+## `allow`
+
+| Entry | Meaning |
+|---|---|
+| `api.example.com` | that name, HTTPS only (port 443) |
+| `db.example.com:5432` | that name and port |
+| `10.0.3.4:5432` | that address; the only way to reach a private one |
+| `udp://ntp.example.com:123` | UDP, wasm-vm only |
+| `*` | any public host, any TCP port |
+
+There are no sub-domain wildcards, path rules or DNS rules. A public name that
+resolves to an internal address is refused, and link-local (cloud metadata) is
+refused even when listed. Every redirect is checked again.
+
+Without an `outbound` section a JS app can reach any public host. That is the 2.x
+default and logs a warning; 3.0 will deny. A wasm-vm app without one has no
+network. `wasm_vm.network` still works until 3.0 and cannot be combined with
+`outbound`.
+
+## `secrets`
+
+A secret has a name, one host, and a source: `env` (a variable of the nano
+process) or `file`. The value cannot be written in the config. The host is allowed
+automatically.
+
+Tenant code sees a random placeholder under the secret's name and uses it as if it
+were the token:
+
+```js
+await fetch("https://api.github.com/user", {
+  headers: { Authorization: `Bearer ${Nano.env.GITHUB_TOKEN}` },
+});
+```
+
+While sending, nano replaces the placeholder with the real value. Only in request
+headers (HTTP Basic included), only over HTTPS, only to that host. A placeholder
+in a URL, a body, or a request to any other host stops the request and logs
+`secret misuse blocked`: nothing legitimate does that.
+
+If the host echoes the value, the response is scrubbed before tenant code sees it.
+A redirect to another origin drops `Authorization`, `Cookie` and any header with a
+placeholder.
+
+### wasm-vm guests
+
+nano cannot see inside a guest's TLS. A guest calls the bound host over plain HTTP
+and nano makes the HTTPS call. The secret's name is an environment variable of
+`wasm_vm.command`:
+
+```sh
+curl -H "Authorization: Bearer $GITHUB_TOKEN" http://api.github.com/user
+```
+
+The plain HTTP part never leaves the nano process. HTTPS from the guest to the
+same host also works, but carries the placeholder as it is. Secrets cannot be
+combined with `wasm_vm.snapshot_path`, because placeholders change on every start.
+
+## What this does not do
+
+- It does not stop an app from sending data to a host you allowed.
+- Scrubbing finds the value and its Basic form. A host that returns it encoded in
+  another way can still reveal it.
+- Values that must be used inside the isolate, such as a key that signs a JWT
+  (`nano:gas`), still belong in `env_vars`, where tenant code can read them.
+- `env_vars` and `outbound` are read when an app's workers start.

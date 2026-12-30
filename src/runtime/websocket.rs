@@ -254,32 +254,8 @@ fn ws_send_callback(
         } else {
             None
         }
-    } else if arg.is_array_buffer() {
-        match arg.try_cast::<v8::ArrayBuffer>() {
-            Ok(ab) => {
-                let store = ab.get_backing_store();
-                let length = ab.byte_length();
-                let bytes: Vec<u8> = (0..length)
-                    .filter_map(|i| store.get(i).map(|cell| cell.get()))
-                    .collect();
-                Some(tungstenite::Message::Binary(bytes))
-            }
-            Err(_) => None,
-        }
-    } else if arg.is_array_buffer_view() {
-        // TypedArray / DataView — extract slice from the underlying ArrayBuffer.
-        arg.to_object(scope)
-            .and_then(|o| o.try_cast::<v8::ArrayBufferView>().ok())
-            .and_then(|view| {
-                let ab = view.buffer(scope)?;
-                let byte_offset = view.byte_offset();
-                let byte_length = view.byte_length();
-                let store = ab.get_backing_store();
-                let bytes: Vec<u8> = (byte_offset..byte_offset + byte_length)
-                    .filter_map(|i| store.get(i).map(|cell| cell.get()))
-                    .collect();
-                Some(tungstenite::Message::Binary(bytes))
-            })
+    } else if let Some(bytes) = crate::v8::bytes::bytes_of(arg) {
+        Some(tungstenite::Message::Binary(bytes))
     } else {
         // Other types silently ignored per threat model T-23-12.
         None

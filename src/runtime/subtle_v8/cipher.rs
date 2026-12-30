@@ -114,13 +114,7 @@ pub(crate) fn subtle_encrypt(
     match result {
         Ok(ciphertext) => {
             // Create ArrayBuffer and return
-            let ab = v8::ArrayBuffer::new(scope, ciphertext.len());
-            let store = ab.get_backing_store();
-            for (i, byte) in ciphertext.iter().enumerate() {
-                if let Some(cell) = store.get(i) {
-                    cell.set(*byte);
-                }
-            }
+            let ab = crate::v8::bytes::array_buffer_copy(scope, &ciphertext);
             retval.set(ab.into());
         }
         Err(e) => {
@@ -241,13 +235,7 @@ pub(crate) fn subtle_decrypt(
     match result {
         Ok(plaintext) => {
             // Create ArrayBuffer and return
-            let ab = v8::ArrayBuffer::new(scope, plaintext.len());
-            let store = ab.get_backing_store();
-            for (i, byte) in plaintext.iter().enumerate() {
-                if let Some(cell) = store.get(i) {
-                    cell.set(*byte);
-                }
-            }
+            let ab = crate::v8::bytes::array_buffer_copy(scope, &plaintext);
             retval.set(ab.into());
         }
         Err(e) => {

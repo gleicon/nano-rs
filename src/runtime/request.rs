@@ -342,15 +342,7 @@ fn request_arraybuffer_callback(
                 let base64_body = body_str.to_rust_string_lossy(scope);
                 if let Ok(decoded) = base64_decode(&base64_body) {
                     // Create ArrayBuffer from decoded bytes
-                    let buffer = v8::ArrayBuffer::new(scope, decoded.len());
-                    let store = buffer.get_backing_store();
-
-                    // Copy bytes into ArrayBuffer
-                    for (i, byte) in decoded.iter().enumerate() {
-                        if let Some(cell) = store.get(i) {
-                            cell.set(*byte);
-                        }
-                    }
+                    let buffer = crate::v8::bytes::array_buffer_copy(scope, &decoded);
 
                     retval.set(buffer.into());
                     return;

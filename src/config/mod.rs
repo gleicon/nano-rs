@@ -147,6 +147,10 @@ pub struct AppConfig {
     /// `entrypoint` is not required.
     #[serde(default)]
     pub wasm_vm: Option<WasmVmManifest>,
+    /// Outbound allow list and credentials. See [`crate::outbound`]. When absent,
+    /// a JS app can reach any public host (2.x only) and a wasm-vm app none.
+    #[serde(default)]
+    pub outbound: Option<crate::outbound::OutboundConfig>,
 }
 
 impl AppConfig {
@@ -178,6 +182,7 @@ impl Default for AppConfig {
             vfs_disk: None,
             vfs_s3: None,
             wasm_vm: None,
+            outbound: None,
         }
     }
 }
@@ -431,6 +436,26 @@ pub fn validate_config(
     // Validate the wasm-vm image spec, if this is a wasm-vm app.
     if let Some(ref wasm_vm) = config.wasm_vm {
         wasm_vm.validate(&mut errors);
+    }
+
+    if let Some(ref outbound) = config.outbound {
+        for problem in outbound.problems() {
+            errors.add(problem);
+        }
+        for name in outbound.secrets.keys() {
+            if config.env_vars.contains_key(name) {
+                errors.add(format!("'{name}' is in both env_vars and outbound.secrets"));
+            }
+        }
+        if let Some(ref wasm_vm) = config.wasm_vm {
+            if wasm_vm.network.is_some() {
+                errors.add("set `outbound` or `wasm_vm.network`, not both");
+            }
+            if wasm_vm.snapshot_path.is_some() && !outbound.secrets.is_empty() {
+                // A snapshot would freeze placeholders that change on every start.
+                errors.add("wasm_vm.snapshot_path cannot be combined with outbound.secrets");
+            }
+        }
     }
 
     // Validate limits against TigerStyle constants. Tab apps get higher memory
@@ -713,6 +738,7 @@ mod tests {
                     vfs_disk: None,
                     vfs_s3: None,
                     wasm_vm: None,
+                    outbound: None,
                 },
                 AppConfig {
                     hostname: "example.com".to_string(),
@@ -725,6 +751,7 @@ mod tests {
                     vfs_disk: None,
                     vfs_s3: None,
                     wasm_vm: None,
+                    outbound: None,
                 },
             ],
             server: ServerConfigSection::default(),
@@ -752,6 +779,7 @@ mod tests {
                 vfs_disk: None,
                 vfs_s3: None,
                 wasm_vm: None,
+                outbound: None,
             }],
             server: ServerConfigSection::default(),
         };

@@ -114,8 +114,10 @@ EGRESS (guest dials out)                   INGRESS (request reaches the guest)
 Enforcement (`net_policy.rs`, `net_runtime.rs`):
 
 - **Deny-default.** A flow is allowed only by a CIDR rule, a preset, or a hostname
-  rule whose name resolved to that IP at `lookup` time. Hostname rules resolve only
-  their own names — never a general resolver channel.
+  rule. An allowed name resolves to a stand-in address (198.18.0.0/15) that maps
+  back to that name; nano does the real lookup when the connection opens.
+- **Credential swap.** Plain HTTP to a host with a secret is answered inside nano,
+  which repeats the request over HTTPS with the real credential (`intercept.rs`).
 - **Hard floor.** Loopback / RFC1918 / CGNAT / link-local / `169.254.169.254` /
   reserved ranges are refused even under `0.0.0.0/0`, `allow_all`, or a name rule
   that rebinds to one — unless the operator sets `allow_private`.

@@ -110,13 +110,7 @@ pub(crate) fn subtle_derive_bits(
 
     match result {
         Ok(bytes) => {
-            let ab = v8::ArrayBuffer::new(scope, bytes.len());
-            let store = ab.get_backing_store();
-            for (i, byte) in bytes.iter().enumerate() {
-                if let Some(cell) = store.get(i) {
-                    cell.set(*byte);
-                }
-            }
+            let ab = crate::v8::bytes::array_buffer_copy(scope, &bytes);
             let global = scope.get_current_context().global(scope);
             let promise_key = v8::String::new(scope, "Promise").unwrap();
             let resolve_key = v8::String::new(scope, "resolve").unwrap();

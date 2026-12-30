@@ -8,11 +8,16 @@
 //! operator explicitly drops the floor with `allow_private`).
 //!
 //! The decision lives host-side (here), not in guest-visible JS, so the guest
-//! cannot bypass it. The guest resolves names through the backend's `lookup`, so
-//! by the time `connect` runs the host is an IPv4 literal; name-based rules (SNI /
-//! Host sniffing) are a later addition and not modeled yet.
+//! cannot bypass it. An allowed name resolves to a stand-in address that only this
+//! worker understands (see `net_runtime`), so a name rule admits that name and not
+//! whatever else shares its IP.
+//!
+//! New configurations use the app-level `outbound` section, compiled here by
+//! [`NetPolicy::from_outbound`]. `wasm_vm.network` keeps working until 3.0.
 
-use std::net::Ipv4Addr;
+use crate::outbound::{Host, Outbound, Proto};
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::Arc;
 
 /// Transport a rule applies to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,12 +109,56 @@ pub struct NetPolicy {
     /// Allow every destination and port (still subject to the floor unless
     /// `allow_private`). The trusted single-tenant escape hatch.
     pub allow_all: bool,
+    /// Literal addresses the operator listed one by one; these may be private.
+    pub pinned: Vec<(NetProto, Ipv4Addr, u16)>,
+    /// Set when the app uses `outbound`: holds the secrets to swap in.
+    pub outbound: Option<Arc<Outbound>>,
 }
 
 impl NetPolicy {
+    /// Compile the app-level `outbound` policy for a guest.
+    pub fn from_outbound(outbound: Arc<Outbound>) -> Self {
+        let mut policy = Self::default();
+        for target in outbound.targets() {
+            let proto = match target.proto {
+                Proto::Tcp => NetProto::Tcp,
+                Proto::Udp => NetProto::Udp,
+            };
+            match &target.host {
+                Host::Any => policy.allow_all = true,
+                Host::Name(host) => policy.name_rules.push(NameRule {
+                    proto,
+                    host: host.clone(),
+                    ports: vec![target.port],
+                }),
+                Host::Ip(IpAddr::V4(ip)) => policy.pinned.push((proto, *ip, target.port)),
+                // The guest's network stack is IPv4 only.
+                Host::Ip(IpAddr::V6(_)) => {}
+            }
+        }
+        policy.outbound = Some(outbound);
+        policy
+    }
+
+    /// The outbound policy when `name` has a secret bound to it.
+    pub fn secrets_for(&self, name: &str) -> Option<&Arc<Outbound>> {
+        self.outbound.as_ref().filter(|o| o.bound_port(name).is_some())
+    }
+
+    /// Every name a rule mentions, sorted, without duplicates.
+    pub fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.name_rules.iter().map(|r| r.host.clone()).collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
     /// Decide one outbound destination. `true` = connect, `false` = refuse.
     pub fn allows(&self, proto: NetProto, ip: Ipv4Addr, port: u16) -> bool {
-        // Hard floor first: it overrides allow_all and any rule unless dropped.
+        if self.pinned.contains(&(proto, ip, port)) {
+            return true;
+        }
+        // Hard floor next: it overrides allow_all and any rule unless dropped.
         if !self.allow_private && is_floor_blocked(ip) {
             return false;
         }
@@ -130,7 +179,10 @@ impl NetPolicy {
     /// True when no rule allows anything and `allow_all` is off — the guest has no
     /// egress at all (the default). Lets the caller skip wiring the backend.
     pub fn is_deny_all(&self) -> bool {
-        !self.allow_all && self.rules.is_empty() && self.name_rules.is_empty()
+        !self.allow_all
+            && self.rules.is_empty()
+            && self.name_rules.is_empty()
+            && self.pinned.is_empty()
     }
 
     /// Effects (proto, ports) for every name rule matching `name` (case-insensitive,
@@ -155,26 +207,9 @@ impl NetPolicy {
     }
 }
 
-/// Addresses blocked by the hard floor: an untrusted guest must never reach the
-/// host's own loopback, RFC1918/CGNAT private space, link-local, or the cloud
-/// metadata endpoint, regardless of allow rules.
+/// Addresses blocked by the hard floor, shared with the JS worker's `fetch()`.
 fn is_floor_blocked(ip: Ipv4Addr) -> bool {
-    ip.is_loopback()            // 127.0.0.0/8
-        || ip.is_private()      // 10/8, 172.16/12, 192.168/16
-        || ip.is_link_local()   // 169.254.0.0/16 (includes 169.254.169.254 metadata)
-        || ip.is_broadcast()    // 255.255.255.255
-        || ip.is_multicast()    // 224.0.0.0/4
-        || in_cidr(ip, 0, 0, 0, 0, 8)     // 0.0.0.0/8 "this network" (incl 0.0.0.0)
-        || in_cidr(ip, 100, 64, 0, 0, 10) // 100.64.0.0/10 CGNAT
-        || in_cidr(ip, 192, 0, 0, 0, 24)  // 192.0.0.0/24 IETF protocol assignments
-        || in_cidr(ip, 198, 18, 0, 0, 15) // 198.18.0.0/15 benchmarking
-        || in_cidr(ip, 240, 0, 0, 0, 4)   // 240.0.0.0/4 reserved/future
-}
-
-fn in_cidr(ip: Ipv4Addr, a: u8, b: u8, c: u8, d: u8, len: u8) -> bool {
-    let net = u32::from(Ipv4Addr::new(a, b, c, d));
-    let mask = Ipv4Cidr::mask(len);
-    (u32::from(ip) & mask) == (net & mask)
+    crate::outbound::addr::is_internal_v4(ip)
 }
 
 /// Expand a named preset to its standard allow rules. Unknown names return `None`
@@ -186,6 +221,8 @@ pub fn preset_rules(name: &str) -> Option<Vec<NetRule>> {
         ports: ports.to_vec(),
     };
     let rules = match name {
+        // Lets a guest send any name to any resolver, which is enough to smuggle
+        // data out. Name rules resolve without it.
         "dns" => vec![any(NetProto::Udp, &[53]), any(NetProto::Tcp, &[53])],
         "http" => vec![any(NetProto::Tcp, &[80])],
         "https" => vec![any(NetProto::Tcp, &[443])],

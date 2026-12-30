@@ -3,12 +3,13 @@
 //! Thread-safe V8 platform initialization using std::sync::Once.
 //! Platform must be initialized before any isolate creation.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Once;
 
 use anyhow::{anyhow, Result};
 
 static V8_INIT: Once = Once::new();
-static mut PLATFORM_INITIALIZED: bool = false;
+static PLATFORM_INITIALIZED: AtomicBool = AtomicBool::new(false);
 
 /// Error type for platform initialization failures
 #[derive(Debug, thiserror::Error)]
@@ -40,10 +41,6 @@ pub enum PlatformError {
 /// ```
 pub fn initialize_platform() -> Result<()> {
     V8_INIT.call_once(|| {
-        unsafe {
-            PLATFORM_INITIALIZED = false;
-        }
-
         // Create the default V8 platform
         // 0 = number of thread pool workers (0 means use all available cores)
         // false = don't hide idle workers (for better debugging)
@@ -52,40 +49,26 @@ pub fn initialize_platform() -> Result<()> {
         // Initialize the platform - this must happen before any isolate creation
         v8::V8::initialize_platform(platform);
 
-        // Initialize V8 engine itself
-        // SAFETY: This is safe because we're in a Once block, so only one thread
-        // can reach this point. initialize() returns () and is safe to call.
-        unsafe {
-            v8::V8::initialize();
-            PLATFORM_INITIALIZED = true;
-        }
+        v8::V8::initialize();
+        PLATFORM_INITIALIZED.store(true, Ordering::Release);
 
         tracing::info!("V8 platform initialized successfully");
     });
 
-    // Check if initialization succeeded
-    // SAFETY: We're reading a value that was written in a Once block,
-    // so the memory is initialized
-    unsafe {
-        if PLATFORM_INITIALIZED {
-            Ok(())
-        } else {
-            Err(anyhow!(PlatformError::PlatformCreation(
-                "V8 platform initialization failed".to_string()
-            )))
-        }
+    if is_initialized() {
+        Ok(())
+    } else {
+        Err(anyhow!(PlatformError::PlatformCreation(
+            "V8 platform initialization failed".to_string()
+        )))
     }
 }
 
-/// Shutdown the V8 platform and release resources
+/// Note that the process is done with V8.
 ///
-/// This should be called once at program termination. It is safe to
-/// call even if the platform was never initialized - it will return
-/// Ok(()) in that case.
-///
-/// # Safety
-/// After calling shutdown_platform(), no V8 operations are valid.
-/// All isolates must be disposed before calling this function.
+/// V8's own teardown is only sound when no isolate exists on any thread, which a
+/// caller cannot prove here, and it cannot be undone within a process. The OS
+/// reclaims everything at exit, so this logs and returns.
 ///
 /// # Example
 /// ```
@@ -95,27 +78,9 @@ pub fn initialize_platform() -> Result<()> {
 /// platform::shutdown_platform().expect("V8 shutdown failed");
 /// ```
 pub fn shutdown_platform() -> Result<()> {
-    // SAFETY: We're checking PLATFORM_INITIALIZED which was written in a Once block
-    unsafe {
-        if !PLATFORM_INITIALIZED {
-            // Platform was never initialized, nothing to do
-            return Ok(());
-        }
+    if is_initialized() {
+        tracing::info!("V8 platform left for process exit to reclaim");
     }
-
-    tracing::info!("Shutting down V8 platform...");
-
-    // Dispose V8 - this releases all V8 resources
-    // SAFETY: V8::dispose() is safe to call if V8 was initialized
-    unsafe {
-        v8::V8::dispose();
-    }
-
-    // Dispose the platform
-    v8::V8::dispose_platform();
-
-    tracing::info!("V8 platform shutdown complete");
-
     Ok(())
 }
 
@@ -123,8 +88,7 @@ pub fn shutdown_platform() -> Result<()> {
 ///
 /// This is primarily useful for testing and diagnostics.
 pub fn is_initialized() -> bool {
-    // SAFETY: We're reading PLATFORM_INITIALIZED which was written in a Once block
-    unsafe { PLATFORM_INITIALIZED }
+    PLATFORM_INITIALIZED.load(Ordering::Acquire)
 }
 
 #[cfg(test)]

@@ -195,15 +195,7 @@ fn extract_bytes_arg(
 
     // Try Uint8Array
     if let Ok(uint8array) = arg.try_cast::<v8::Uint8Array>() {
-        let length = uint8array.byte_length();
-        let mut vec = Vec::with_capacity(length);
-        for i in 0..length {
-            if let Some(val) = uint8array.get_index(scope, i as u32) {
-                if let Some(int) = val.to_integer(scope) {
-                    vec.push(int.value() as u8);
-                }
-            }
-        }
+        let vec = crate::v8::bytes::bytes_of(uint8array.into()).unwrap_or_default();
         return Some(vec);
     }
 
@@ -288,21 +280,9 @@ fn nano_fs_read_file_sync(
                 retval.set(str_val.into());
             } else {
                 // Create Uint8Array from bytes (default behavior)
-                let ab = v8::ArrayBuffer::new(scope, bytes.len());
-                if !bytes.is_empty() {
-                    let store = ab.get_backing_store();
-                    // SAFETY: V8 allocates `bytes.len()` bytes for this buffer.
-                    // `ab` has no JS references yet, so write access is exclusive.
-                    // `data()` is non-null for non-empty ArrayBuffers.
-                    unsafe {
-                        std::ptr::copy_nonoverlapping(
-                            bytes.as_ptr(),
-                            store.data().unwrap().as_ptr() as *mut u8,
-                            bytes.len(),
-                        );
-                    }
-                }
-                if let Some(uint8array) = v8::Uint8Array::new(scope, ab, 0, bytes.len()) {
+                let len = bytes.len();
+                let ab = crate::v8::bytes::array_buffer_from(scope, bytes);
+                if let Some(uint8array) = v8::Uint8Array::new(scope, ab, 0, len) {
                     retval.set(uint8array.into());
                 } else {
                     retval.set(ab.into());
@@ -476,21 +456,9 @@ fn nano_fs_read_file(
                 v8::String::new(scope, &content).unwrap().into()
             } else {
                 // Create Uint8Array from bytes (default behavior)
-                let ab = v8::ArrayBuffer::new(scope, bytes.len());
-                if !bytes.is_empty() {
-                    let store = ab.get_backing_store();
-                    // SAFETY: V8 allocates `bytes.len()` bytes for this buffer.
-                    // `ab` has no JS references yet, so write access is exclusive.
-                    // `data()` is non-null for non-empty ArrayBuffers.
-                    unsafe {
-                        std::ptr::copy_nonoverlapping(
-                            bytes.as_ptr(),
-                            store.data().unwrap().as_ptr() as *mut u8,
-                            bytes.len(),
-                        );
-                    }
-                }
-                if let Some(uint8array) = v8::Uint8Array::new(scope, ab, 0, bytes.len()) {
+                let len = bytes.len();
+                let ab = crate::v8::bytes::array_buffer_from(scope, bytes);
+                if let Some(uint8array) = v8::Uint8Array::new(scope, ab, 0, len) {
                     uint8array.into()
                 } else {
                     ab.into()

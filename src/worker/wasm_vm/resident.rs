@@ -124,7 +124,7 @@ pub struct ResidentGuest {
     boot_timeout_ms: u64,
     // Declared after `isolate` so it is dropped after it: the isolate holds a
     // near-heap-limit callback with a raw pointer into this box.
-    heap_guard: Box<super::HeapGuard>,
+    heap_guard: crate::v8::heap_guard::HeapGuard,
 }
 
 impl ResidentGuest {
@@ -183,14 +183,12 @@ impl ResidentGuest {
         super::host::reset_timers();
         super::net_runtime::reset();
 
-        // Declared before the isolate so it outlives it (the isolate's
-        // near-heap-limit callback holds a pointer into this box); also keeps the
-        // early-return `?` paths below sound. Terminates the guest on heap
-        // exhaustion instead of letting V8 abort the process.
-        let heap_guard = super::HeapGuard::new(config.heap_limit_bytes);
+        // Terminates the guest on heap exhaustion instead of letting V8 abort the
+        // process.
         let params = v8::CreateParams::default().heap_limits(0, config.heap_limit_bytes);
         let mut isolate = v8::Isolate::new(params);
-        heap_guard.register(&mut isolate);
+        let heap_guard =
+            crate::v8::heap_guard::HeapGuard::install(&mut isolate, config.heap_limit_bytes);
 
         // Total image boot time (kernel create + guest init to ready), logged for
         // monitoring/benchmarking.

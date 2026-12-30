@@ -168,6 +168,7 @@ mod tests {
                     vfs_disk: None,
                     vfs_s3: None,
                     wasm_vm: None,
+                    outbound: None,
                 };
                 (h.to_string(), app)
             })

@@ -284,6 +284,9 @@ authorized by peer uid (same user only). Override its path with
 
 ## Networking
 
+> New apps should use the app-level `outbound` section ([OUTBOUND.md](OUTBOUND.md)),
+> which also swaps credentials. `wasm_vm.network`, described here, goes away in 3.0.
+
 The guest has **no outbound network** unless the manifest's `wasm_vm.network`
 opens it — deny-by-default, modeled on cloud security groups. nano runs the
 guest's TCP and UDP flows and DNS lookups on real host sockets (no Wisp, no proxy);

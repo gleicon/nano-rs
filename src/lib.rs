@@ -53,6 +53,10 @@
     clippy::useless_conversion
 )]
 
+// Tenants share this address space, so memory safety is the isolation boundary.
+// New `unsafe` needs an explicit, reviewed `#[allow(unsafe_code)]` at the site.
+#![deny(unsafe_code)]
+
 use anyhow::Result;
 
 pub mod admin;
@@ -65,6 +69,7 @@ pub mod http;
 pub mod limits;
 pub mod logging;
 pub mod metrics;
+pub mod outbound;
 pub mod runtime;
 pub mod signal;
 pub mod sliver;

@@ -88,7 +88,7 @@ pub struct NanoIsolate {
     vfs: IsolateVfs,
 
     /// Current state of the isolate for lifecycle tracking
-    state: IsolateState,
+    state: StateCell,
 
     /// Thread ID that created this isolate (for thread affinity checks)
     creation_thread_id: std::thread::ThreadId,
@@ -96,10 +96,9 @@ pub struct NanoIsolate {
     /// Heap size limit in bytes
     heap_limit_bytes: u32,
 
-    /// Whether the near-heap-limit callback has been registered
-    /// V8 only allows one callback per isolate, so we track this to avoid
-    /// registration failures on subsequent calls to set_heap_limits
-    heap_callback_registered: bool,
+    /// Terminates this isolate, not the process, when its heap is exhausted.
+    /// Installed by the first `set_heap_limits` call.
+    heap_guard: Option<crate::v8::heap_guard::HeapGuard>,
 }
 
 /// Callback to allow WebAssembly code generation
@@ -107,7 +106,7 @@ pub struct NanoIsolate {
 /// This callback is called by V8 when WebAssembly.compile() or
 /// WebAssembly.instantiate() is invoked. Returning true allows
 /// WASM code generation to proceed.
-unsafe extern "C" fn allow_wasm_code_generation(
+extern "C" fn allow_wasm_code_generation(
     _context: v8::Local<v8::Context>,
     _source: v8::Local<v8::String>,
 ) -> bool {
@@ -243,10 +242,10 @@ impl NanoIsolate {
             isolate,
             _not_send_sync: PhantomData,
             vfs,
-            state: IsolateState::Creating,
+            state: StateCell(IsolateState::Creating),
             creation_thread_id,
             heap_limit_bytes: HEAP_SIZE_BYTES_PER_ISOLATE,
-            heap_callback_registered: false,
+            heap_guard: None,
         })
     }
 
@@ -291,10 +290,10 @@ impl NanoIsolate {
             isolate,
             _not_send_sync: PhantomData,
             vfs,
-            state: IsolateState::Creating,
+            state: StateCell(IsolateState::Creating),
             creation_thread_id,
             heap_limit_bytes: HEAP_SIZE_BYTES_PER_ISOLATE,
-            heap_callback_registered: false,
+            heap_guard: None,
         })
     }
 
@@ -351,24 +350,10 @@ impl NanoIsolate {
     /// Note: The EPT sentinel and VFS are properly dropped, only the
     /// isolate is extracted for snapshotting.
     pub fn into_inner(self) -> v8::OwnedIsolate {
-        use std::mem::ManuallyDrop;
-
-        // Wrap fields in ManuallyDrop to prevent automatic dropping
-        // when we destructure self
-        let mut this = ManuallyDrop::new(self);
-
-        // SAFETY: We're extracting isolate and will properly drop other fields
-        unsafe {
-            // Extract the isolate
-            let isolate = std::ptr::read(&this.isolate);
-
-            // Explicitly drop the other fields
-            std::ptr::drop_in_place(&mut this.sentinel);
-            std::ptr::drop_in_place(&mut this.vfs);
-            // _not_send_sync is Copy (PhantomData), no need to drop
-
-            isolate
-        }
+        let Self { sentinel, isolate, .. } = self;
+        // The sentinel must go before the isolate it belongs to.
+        drop(sentinel);
+        isolate
     }
 
     /// Create a NanoIsolate using the snapshot creator workflow
@@ -447,10 +432,10 @@ impl NanoIsolate {
             isolate,
             _not_send_sync: PhantomData,
             vfs,
-            state: IsolateState::Creating,
+            state: StateCell(IsolateState::Creating),
             creation_thread_id: std::thread::current().id(),
             heap_limit_bytes: HEAP_SIZE_BYTES_PER_ISOLATE,
-            heap_callback_registered: false,
+            heap_guard: None,
         })
     }
 
@@ -468,9 +453,9 @@ impl NanoIsolate {
     /// # Behavior
     ///
     /// When the heap approaches `max_bytes`, V8 invokes the callback:
-    /// 1. Log a warning with current/initial limit details
-    /// 2. Immediately terminate execution via `terminate_execution()`
-    /// 3. Return current_limit (do not increase)
+    /// 1. Terminate execution in this isolate
+    /// 2. Latch the heap-tripped flag so the worker recycles the isolate
+    /// 3. Grant a little slack, because refusing makes V8 abort the process
     ///
     /// # Security
     ///
@@ -518,44 +503,18 @@ impl NanoIsolate {
 
         // V8 only allows one near-heap-limit callback per isolate.
         // Register the callback only on first call to this method.
-        // Subsequent calls only update the stored limit value.
-        if self.heap_callback_registered {
-            tracing::debug!("Heap limit callback already registered for this isolate, only updating limit value to {}MB", max_bytes / (1024 * 1024));
-            return;
+        if self.heap_guard.is_none() {
+            let guard =
+                crate::v8::heap_guard::HeapGuard::install(&mut self.isolate, max_bytes);
+            guard.limit_external(&mut self.isolate);
+            self.heap_guard = Some(guard);
         }
+    }
 
-        // Capture a raw pointer to the isolate for the callback
-        // SAFETY: The callback is only valid while the isolate exists, and the
-        // isolate is never moved (it's pinned in NanoIsolate). terminate_execution
-        // is safe to call even if the isolate is already terminating.
-        let isolate_ptr: *mut v8::Isolate = &mut *self.isolate;
-
-        self.add_near_heap_limit_callback(move |current_limit, initial_limit| {
-            tracing::warn!(
-                "Isolate approaching heap limit - terminating execution. \
-                 current_limit={}MB, initial_limit={}MB",
-                current_limit / (1024 * 1024),
-                initial_limit / (1024 * 1024),
-            );
-            crate::metrics::METRICS.record_heap_limit_hit();
-
-            // Terminate execution immediately to prevent memory DoS.
-            // SAFETY: isolate_ptr is valid as long as NanoIsolate exists;
-            // terminate_execution is safe to call multiple times (idempotent).
-            unsafe {
-                (*isolate_ptr).terminate_execution();
-            }
-
-            // Return current_limit without increase.
-            // V8 may invoke this callback again; terminate_execution is idempotent.
-            current_limit
-        });
-
-        self.heap_callback_registered = true;
-        tracing::debug!(
-            "Registered near-heap-limit callback with limit {}MB",
-            max_bytes / (1024 * 1024)
-        );
+    /// Flag that latches when this isolate exhausts its heap. The worker must
+    /// discard the isolate once it is set.
+    pub fn heap_tripped_flag(&self) -> Option<std::rc::Rc<std::cell::Cell<bool>>> {
+        self.heap_guard.as_ref().map(|g| g.flag())
     }
 
     /// Get V8 heap statistics
@@ -566,43 +525,6 @@ impl NanoIsolate {
         self.isolate.get_heap_statistics()
     }
 
-    /// Add a near-heap-limit callback
-    ///
-    /// This callback is invoked when V8 is approaching its heap limit.
-    /// The callback receives the current heap limit and the initial limit,
-    /// and returns a new limit (or 0 to signal abort).
-    ///
-    /// # Arguments
-    ///
-    /// * `callback` - Function called when heap limit approached
-    ///   - Receives: (current_limit, initial_limit)
-    ///   - Returns: new_limit (or 0 to abort)
-    ///
-    /// # Safety
-    ///
-    /// The callback must not trigger GC or allocate in V8 heap.
-    pub fn add_near_heap_limit_callback<F>(&mut self, callback: F)
-    where
-        F: FnMut(usize, usize) -> usize + 'static,
-    {
-        // V8 requires a 'static callback. We wrap the closure.
-        let boxed_callback = Box::new(callback);
-        let raw = Box::into_raw(boxed_callback);
-
-        // Use an unsafe callback that dereferences our boxed closure
-        unsafe extern "C" fn trampoline(
-            data: *mut std::ffi::c_void,
-            current: usize,
-            initial: usize,
-        ) -> usize {
-            let callback = &mut *(data as *mut Box<dyn FnMut(usize, usize) -> usize>);
-            callback(current, initial)
-        }
-
-        self.isolate
-            .add_near_heap_limit_callback(trampoline, raw as *mut _);
-    }
-
     /// Get the sentinel as a reference (for testing/debugging)
     #[cfg(test)]
     const fn sentinel(&self) -> &v8::Global<v8::Value> {
@@ -611,7 +533,7 @@ impl NanoIsolate {
 
     /// Get the current state of the isolate
     pub fn state(&self) -> IsolateState {
-        self.state
+        self.state.0
     }
 
     /// Set the state of the isolate (for state machine transitions)
@@ -619,7 +541,7 @@ impl NanoIsolate {
     /// # Panics
     /// Panics if the state transition is invalid
     pub fn set_state(&mut self, new_state: IsolateState) {
-        let old_state = self.state;
+        let old_state = self.state.0;
 
         // Valid state transitions per state machine design
         match (old_state, new_state) {
@@ -656,7 +578,7 @@ impl NanoIsolate {
             }
         }
 
-        self.state = new_state;
+        self.state.0 = new_state;
     }
 
     /// Check thread affinity - asserts isolate is accessed from creation thread
@@ -689,38 +611,17 @@ impl NanoIsolate {
     }
 }
 
-impl Drop for NanoIsolate {
-    /// Drop implementation ensures proper cleanup order
-    ///
-    /// # EPT Fix Critical Order
-    /// The sentinel MUST be dropped BEFORE the isolate. In Rust:
-    /// - Fields are dropped in declaration order
-    /// - We declared `sentinel` before `isolate`
-    /// - Therefore, sentinel drops first, isolate drops last
-    ///
-    /// # VFS Drop Order
-    /// The VFS is dropped after sentinel but before isolate (correct position).
-    /// VFS is ephemeral and per-isolate, so it should be cleaned up
-    /// when the isolate is disposed.
+/// Lifecycle state that refuses to be dropped mid-execution. It is its own type
+/// so `NanoIsolate` has no `Drop` impl and can be taken apart safely.
+#[derive(Debug)]
+struct StateCell(IsolateState);
+
+impl Drop for StateCell {
     fn drop(&mut self) {
-        // NEGATIVE: Ensure we're not in the middle of execution when dropped
         assert_negative!(
-            self.state == IsolateState::Executing,
+            self.0 == IsolateState::Executing,
             "isolate must not be dropped while executing"
         );
-
-        // State transition to Terminated before dropping
-        self.state = IsolateState::Terminated;
-
-        tracing::debug!("Dropping NanoIsolate (EPT sentinel dropped before isolate)");
-        // Fields are dropped in declaration order:
-        // 1. state (IsolateState) - simple enum
-        // 2. creation_thread_id (ThreadId) - simple ID
-        // 3. heap_limit_bytes (u32) - simple value
-        // 4. sentinel (v8::Global<Value>) - releases strong reference
-        // 5. isolate (v8::OwnedIsolate) - disposes the isolate
-        // 6. _not_send_sync (PhantomData) - no-op
-        // 7. vfs (IsolateVfs) - drops ephemeral filesystem
     }
 }
 

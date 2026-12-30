@@ -205,6 +205,7 @@ impl EntrypointWorkerPool {
             vfs_backend,
             std::collections::HashMap::new(),
             crate::config::CompatMode::default(),
+            std::sync::Arc::new(crate::outbound::Outbound::any_public(hostname)),
         )
     }
 
@@ -221,6 +222,7 @@ impl EntrypointWorkerPool {
         vfs_backend: crate::vfs::VfsBackendEnum,
         env_vars: std::collections::HashMap<String, String>,
         compat: crate::config::CompatMode,
+        outbound: std::sync::Arc<crate::outbound::Outbound>,
     ) -> Self {
         use crate::worker::AppSource;
 
@@ -233,6 +235,7 @@ impl EntrypointWorkerPool {
             source,
             env_vars,
             compat,
+            outbound,
         );
 
         tracing::info!(
@@ -461,6 +464,16 @@ impl WorkQueue {
                     };
                     let env_vars = app_config.env_vars.clone();
                     let compat = app_config.compat;
+                    // A policy that cannot be loaded must not become open access.
+                    let outbound = crate::outbound::Outbound::for_js_app(
+                        hostname,
+                        app_config.outbound.as_ref(),
+                    )
+                    .unwrap_or_else(|e| {
+                        tracing::error!("{hostname}: outbound disabled: {e:#}");
+                        crate::outbound::Outbound::deny_all(hostname)
+                    });
+                    let outbound = std::sync::Arc::new(outbound);
                     let mk_pool = |backend| {
                         EntrypointWorkerPool::with_backend_and_env(
                             hostname,
@@ -469,6 +482,7 @@ impl WorkQueue {
                             backend,
                             env_vars.clone(),
                             compat,
+                            outbound.clone(),
                         )
                     };
                     match app_config.vfs_backend {
@@ -1017,6 +1031,7 @@ mod tests {
             crate::vfs::VfsBackendEnum::memory(crate::vfs::MemoryBackend::new()),
             env_vars,
             crate::config::CompatMode::Gas,
+            std::sync::Arc::new(crate::outbound::Outbound::deny_all("gas.test.local")),
         );
 
         assert_eq!(pool.hostname, "gas.test.local");
@@ -1040,6 +1055,7 @@ mod tests {
             crate::vfs::VfsBackendEnum::memory(crate::vfs::MemoryBackend::new()),
             std::collections::HashMap::new(),
             crate::config::CompatMode::default(),
+            std::sync::Arc::new(crate::outbound::Outbound::deny_all("delegate.test.local")),
         );
 
         assert_eq!(pool_a.hostname, pool_b.hostname);

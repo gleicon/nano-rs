@@ -7,22 +7,16 @@ fn buffer_constructor(
     mut retval: v8::ReturnValue,
 ) {
     // Get size argument
-    let size = if args.length() > 0 {
-        let arg = args.get(0);
-        if let Some(num) = arg.to_number(scope) {
-            num.value() as usize
-        } else if let Some(str) = arg.to_string(scope) {
-            str.to_rust_string_lossy(scope).len()
-        } else {
-            0
-        }
+    let size = if args.length() == 0 {
+        0.0
+    } else if let Some(num) = args.get(0).number_value(scope) {
+        num
     } else {
-        0
+        return;
     };
-
-    // Create Uint8Array as buffer backing
-    let buffer = v8::ArrayBuffer::new(scope, size);
-    let uint8_array = v8::Uint8Array::new(scope, buffer, 0, size).unwrap();
+    let Some(uint8_array) = crate::v8::bytes::filled_array(scope, size, 0) else {
+        return;
+    };
 
     // Add toString method for Buffer compatibility
     add_buffer_tostring_to_instance(scope, uint8_array.into());
@@ -59,67 +53,24 @@ fn buffer_from_callback(
 
     let arg = args.get(0);
 
-    // Handle ArrayBuffer input
-    if let Ok(ab) = v8::Local::<v8::ArrayBuffer>::try_from(arg) {
-        let store = ab.get_backing_store();
-        let len = store.len();
-        let out = v8::ArrayBuffer::new(scope, len);
-        let out_store = out.get_backing_store();
-        for i in 0..len {
-            if let (Some(src), Some(dst)) = (store.get(i), out_store.get(i)) {
-                dst.set(src.get());
-            }
+    // Handle ArrayBuffer and view (Uint8Array, etc.) input
+    if let Some(bytes) = crate::v8::bytes::bytes_of(arg) {
+        if let Some(arr) = crate::v8::bytes::uint8_array_from(scope, bytes) {
+            add_buffer_tostring_to_instance(scope, arr.into());
+            retval.set(arr.into());
         }
-        let arr = v8::Uint8Array::new(scope, out, 0, len).unwrap();
-        add_buffer_tostring_to_instance(scope, arr.into());
-        retval.set(arr.into());
-        return;
-    }
-
-    // Handle ArrayBufferView (Uint8Array, etc.) input
-    if let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(arg) {
-        let len = view.byte_length();
-        let buffer = v8::ArrayBuffer::new(scope, len);
-        let store = buffer.get_backing_store();
-        let mut tmp = vec![0u8; len];
-        view.copy_contents(&mut tmp);
-        for (i, byte) in tmp.iter().enumerate() {
-            if let Some(cell) = store.get(i) {
-                cell.set(*byte);
-            }
-        }
-        let arr = v8::Uint8Array::new(scope, buffer, 0, len).unwrap();
-        add_buffer_tostring_to_instance(scope, arr.into());
-        retval.set(arr.into());
         return;
     }
 
     // Handle array-like input (check BEFORE string coercion — to_string() coerces arrays)
-    if arg.is_array() {
-        if let Some(obj) = arg.to_object(scope) {
-            let len_key = v8::String::new(scope, "length").unwrap();
-            if let Some(len_val) = obj.get(scope, len_key.into()) {
-                if let Some(len_num) = len_val.to_number(scope) {
-                    let len = len_num.value() as usize;
-                    let buffer = v8::ArrayBuffer::new(scope, len);
-                    let store = buffer.get_backing_store();
-                    for i in 0..len {
-                        let idx = v8::Number::new(scope, i as f64);
-                        if let Some(val) = obj.get(scope, idx.into()) {
-                            if let Some(num) = val.to_number(scope) {
-                                if let Some(cell) = store.get(i) {
-                                    cell.set(num.value() as u8);
-                                }
-                            }
-                        }
-                    }
-                    let arr = v8::Uint8Array::new(scope, buffer, 0, len).unwrap();
-                    add_buffer_tostring_to_instance(scope, arr.into());
-                    retval.set(arr.into());
-                    return;
-                }
-            }
+    if let Ok(items) = v8::Local::<v8::Array>::try_from(arg) {
+        let array = crate::v8::bytes::bytes_from_items(scope, items)
+            .and_then(|bytes| crate::v8::bytes::uint8_array_from(scope, bytes));
+        if let Some(arr) = array {
+            add_buffer_tostring_to_instance(scope, arr.into());
+            retval.set(arr.into());
         }
+        return;
     }
 
     // Handle string input (after array check — to_string() would coerce arrays)
@@ -155,13 +106,7 @@ fn buffer_from_callback(
                 _ => text.as_bytes().to_vec(),
             };
 
-            let buffer = v8::ArrayBuffer::new(scope, bytes.len());
-            let store = buffer.get_backing_store();
-            for (i, byte) in bytes.iter().enumerate() {
-                if let Some(cell) = store.get(i) {
-                    cell.set(*byte);
-                }
-            }
+            let buffer = crate::v8::bytes::array_buffer_copy(scope, &bytes);
             let arr = v8::Uint8Array::new(scope, buffer, 0, bytes.len()).unwrap();
             add_buffer_tostring_to_instance(scope, arr.into());
             retval.set(arr.into());
@@ -182,16 +127,7 @@ fn buffer_alloc_callback(
     args: v8::FunctionCallbackArguments,
     mut retval: v8::ReturnValue,
 ) {
-    let size = if args.length() > 0 {
-        let arg = args.get(0);
-        if let Some(num) = arg.to_number(scope) {
-            num.value() as usize
-        } else {
-            0
-        }
-    } else {
-        0
-    };
+    let size = args.get(0).number_value(scope).unwrap_or(0.0);
 
     let fill_value = if args.length() > 1 {
         let arg = args.get(1);
@@ -204,16 +140,9 @@ fn buffer_alloc_callback(
         0
     };
 
-    let buffer = v8::ArrayBuffer::new(scope, size);
-    if fill_value != 0 {
-        let store = buffer.get_backing_store();
-        for i in 0..size {
-            if let Some(cell) = store.get(i) {
-                cell.set(fill_value);
-            }
-        }
-    }
-    let arr = v8::Uint8Array::new(scope, buffer, 0, size).unwrap();
+    let Some(arr) = crate::v8::bytes::filled_array(scope, size, fill_value) else {
+        return;
+    };
     add_buffer_tostring_to_instance(scope, arr.into());
     retval.set(arr.into());
 }
@@ -231,15 +160,7 @@ fn buffer_tostring_callback(
         .to_object(scope)
         .and_then(|o| o.try_cast::<v8::Uint8Array>().ok())
     {
-        let length = uint8array.byte_length();
-        let mut vec = Vec::with_capacity(length);
-        for i in 0..length {
-            if let Some(val) = uint8array.get_index(scope, i as u32) {
-                if let Some(int) = val.to_integer(scope) {
-                    vec.push(int.value() as u8);
-                }
-            }
-        }
+        let vec = crate::v8::bytes::bytes_of(uint8array.into()).unwrap_or_default();
         vec
     } else {
         // Fallback: return empty string

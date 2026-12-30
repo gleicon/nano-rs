@@ -64,6 +64,21 @@ pub struct WasmVmImage {
     pub net_policy: crate::worker::wasm_vm::net_policy::NetPolicy,
 }
 
+impl WasmVmImage {
+    /// Give the guest its outbound policy, and the placeholders for its secrets as
+    /// environment variables of the command it runs.
+    pub fn set_outbound(&mut self, outbound: std::sync::Arc<crate::outbound::Outbound>) {
+        // Names are checked to be plain identifiers and placeholders are hex, so
+        // neither can break out of the shell line.
+        let exports: String = outbound
+            .placeholders()
+            .map(|(name, placeholder)| format!("export {name}={placeholder}; "))
+            .collect();
+        self.command = format!("{exports}{}", self.command);
+        self.net_policy = crate::worker::wasm_vm::net_policy::NetPolicy::from_outbound(outbound);
+    }
+}
+
 impl std::fmt::Debug for WasmVmImage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Never render the multi-MB payloads — report their sizes instead.

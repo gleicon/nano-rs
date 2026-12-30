@@ -291,6 +291,7 @@ impl WorkerPool {
         vfs_backend: crate::vfs::VfsBackendEnum,
         source: crate::worker::AppSource,
     ) -> Self {
+        let outbound = std::sync::Arc::new(crate::outbound::Outbound::any_public(&hostname));
         Self::with_source_backend_and_env(
             hostname,
             worker_count,
@@ -299,9 +300,13 @@ impl WorkerPool {
             source,
             std::collections::HashMap::new(),
             crate::config::CompatMode::default(),
+            outbound,
         )
     }
 
+    /// `env_vars` is visible to tenant code. `outbound` decides what it can reach
+    /// and adds placeholders for its secrets to `Nano.env`.
+    #[allow(clippy::too_many_arguments)]
     pub fn with_source_backend_and_env(
         hostname: String,
         worker_count: u32,
@@ -310,8 +315,14 @@ impl WorkerPool {
         source: crate::worker::AppSource,
         env_vars: std::collections::HashMap<String, String>,
         compat: crate::config::CompatMode,
+        outbound: std::sync::Arc<crate::outbound::Outbound>,
     ) -> Self {
         use crate::worker::AppSource;
+
+        let mut env_vars = env_vars;
+        for (name, placeholder) in outbound.placeholders() {
+            env_vars.insert(name.to_string(), placeholder.to_string());
+        }
 
         if !crate::v8::is_initialized() {
             initialize_platform().expect("Failed to initialize V8 platform");
@@ -340,6 +351,7 @@ impl WorkerPool {
             let worker_source = source_for_workers.clone();
             let worker_env_vars = env_vars_for_workers.clone();
             let worker_compat = compat;
+            let worker_outbound = outbound.clone();
             let (task_tx, task_rx) =
                 mpsc::sync_channel::<HandlerTask>(QUEUE_DEPTH_PER_WORKER.load(Ordering::Relaxed));
 
@@ -355,6 +367,7 @@ impl WorkerPool {
                     }
                 };
                 crate::data_plane::set_worker_runtime(rt.handle().clone());
+                crate::runtime::fetch::set_current_outbound(worker_outbound);
 
                 let oom_monitor = if memory_limit_mb > 0 {
                     Some(
@@ -379,6 +392,8 @@ impl WorkerPool {
                 };
 
                 const MAX_REQUESTS_PER_ISOLATE: u32 = 10_000;
+                /// CPU time a module's top-level code may use.
+                const MODULE_LOAD_CPU_MS: u32 = 1_000;
                 let mut first_isolate = true;
 
                 // Outer loop: one iteration per isolate lifetime.
@@ -461,9 +476,14 @@ impl WorkerPool {
                     // Register the near-heap-limit callback so V8 terminates execution
                     // (rather than OOM-crashing the process) when the isolate hits its ceiling.
                     // This works in tandem with CreateParams::heap_limits set above.
-                    if heap_limit_bytes > 0 {
-                        nano.set_heap_limits(heap_limit_bytes / 2, heap_limit_bytes);
-                    }
+                    // Without a configured limit V8 has its own, and hitting that
+                    // aborts the process just the same.
+                    let guarded_bytes = if heap_limit_bytes > 0 {
+                        heap_limit_bytes
+                    } else {
+                        nano.heap_statistics().heap_size_limit()
+                    };
+                    nano.set_heap_limits(guarded_bytes / 2, guarded_bytes);
 
                     // Expose VFS to Nano.fs.* callbacks via thread-local.
                     // Must be set per-isolate-lifetime; the inner request loop
@@ -476,9 +496,8 @@ impl WorkerPool {
                     // Set KV namespace hostname for tenant isolation.
                     crate::runtime::kv::set_kv_hostname(worker_hostname.clone());
 
-                    // Raw pointer for CPU timeout guards.
-                    // SAFETY: nano lives for the entire scope block below.
-                    let iso_ptr: *mut v8::Isolate = &mut **nano.isolate();
+                    // Read after each request: a tripped isolate is discarded.
+                    let heap_tripped = nano.heap_tripped_flag();
 
                     // === PERSISTENT SCOPE BLOCK ===
                     {
@@ -522,10 +541,7 @@ impl WorkerPool {
                             }
 
                             // Signal V8 GC scheduler that we're idle while waiting.
-                            // SAFETY: iso_ptr is valid for the duration of the scope block.
-                            unsafe {
-                                (*iso_ptr).set_idle(true);
-                            }
+                            ctx_scope.set_idle(true);
                             let task = match task_rx.recv() {
                                 Ok(t) => t,
                                 Err(_) => {
@@ -533,15 +549,11 @@ impl WorkerPool {
                                     break 'isolate;
                                 }
                             };
-                            unsafe {
-                                (*iso_ptr).set_idle(false);
-                            }
+                            ctx_scope.set_idle(false);
 
                             // OOM pre-check
                             if let Some(ref mon) = oom_monitor {
-                                // SAFETY: iso_ptr valid for scope block duration
-                                let iso_ref: &mut v8::Isolate = unsafe { &mut *iso_ptr };
-                                if let Err(oom) = mon.check(iso_ref) {
+                                if let Err(oom) = mon.check(&mut ctx_scope) {
                                     mon.log_oom_event(&oom, &task.request_id);
                                     let _ =
                                         task.response_tx.send(Ok(mon.create_oom_response(&oom)));
@@ -629,6 +641,12 @@ impl WorkerPool {
                                 };
                                 let cache_key =
                                     format!("{}::{}@{}", worker_hostname, entrypoint, mtime_ver);
+                                // Loading runs the tenant's top-level code, so it gets
+                                // a limit too: looser than a request's, never absent.
+                                let load_guard = crate::data_plane::CpuTimeoutGuard::new(
+                                    &ctx_scope,
+                                    task.cpu_time_limit_ms.max(MODULE_LOAD_CPU_MS),
+                                );
                                 let handler_result = if is_esm {
                                     compile_esm_handler(
                                         &mut ctx_scope,
@@ -645,7 +663,23 @@ impl WorkerPool {
                                         &cache_key,
                                     )
                                 };
+                                let load_timed_out = load_guard.is_terminated();
+                                drop(load_guard);
+                                if heap_tripped.as_ref().is_some_and(|t| t.get()) {
+                                    warn!("Worker {}: heap limit reached while loading", id);
+                                    let _ = task.response_tx.send(Err(anyhow!(
+                                        "memory limit reached while loading {entrypoint}"
+                                    )));
+                                    break 'requests;
+                                }
                                 match handler_result {
+                                    _ if load_timed_out => {
+                                        let _ = task.response_tx.send(Err(anyhow!(
+                                            "{entrypoint} did not finish loading in time"
+                                        )));
+                                        // Its top-level code stopped halfway.
+                                        break 'requests;
+                                    }
                                     Ok(g) => {
                                         handler_cache.insert(versioned_entrypoint.clone(), g);
                                         info!(
@@ -702,10 +736,11 @@ impl WorkerPool {
                                 // Expands to: OOM check → log → send Close(Error/OOM) → break $label.
                                 macro_rules! ws_oom_break {
                                     ($label:lifetime) => {
+                                        if heap_tripped.as_ref().is_some_and(|t| t.get()) {
+                                            break $label;
+                                        }
                                         if let Some(ref mon) = oom_monitor {
-                                            // SAFETY: iso_ptr valid for scope block duration
-                                            let iso_ref: &mut v8::Isolate = unsafe { &mut *iso_ptr };
-                                            if let Err(oom) = mon.check(iso_ref) {
+                                            if let Err(oom) = mon.check(&mut ctx_scope) {
                                                 mon.log_oom_event(&oom, &task.request_id);
                                                 let _ = ws_channels.outbound_tx.send(tungstenite::Message::Close(Some(
                                                     tungstenite::protocol::CloseFrame {
@@ -739,10 +774,9 @@ impl WorkerPool {
                                     match ws_channels.inbound_rx.recv_timeout(idle_dur) {
                                         Ok(tungstenite::Message::Text(s)) => {
                                             ws_oom_break!('ws_messages);
-                                            // SAFETY: iso_ptr valid for isolate lifetime; V8 terminate_execution is thread-safe
                                             let _cg = if task.cpu_time_limit_ms > 0 {
                                                 Some(crate::data_plane::CpuTimeoutGuard::new(
-                                                    unsafe { &mut *iso_ptr },
+                                                    &ctx_scope,
                                                     task.cpu_time_limit_ms,
                                                 ))
                                             } else {
@@ -762,10 +796,9 @@ impl WorkerPool {
                                         }
                                         Ok(tungstenite::Message::Binary(b)) => {
                                             ws_oom_break!('ws_messages);
-                                            // SAFETY: iso_ptr valid for isolate lifetime; V8 terminate_execution is thread-safe
                                             let _cg = if task.cpu_time_limit_ms > 0 {
                                                 Some(crate::data_plane::CpuTimeoutGuard::new(
-                                                    unsafe { &mut *iso_ptr },
+                                                    &ctx_scope,
                                                     task.cpu_time_limit_ms,
                                                 ))
                                             } else {
@@ -873,18 +906,12 @@ impl WorkerPool {
                             // Clear any stale termination flag from a previous request
                             // before arming the new timeout. The previous guard's Drop already
                             // called cancel_terminate_execution(), but this is cheap insurance.
-                            unsafe {
-                                (*iso_ptr).cancel_terminate_execution();
-                            }
+                            ctx_scope.cancel_terminate_execution();
 
                             // CPU timeout guard
                             let _timeout = if task.cpu_time_limit_ms > 0 {
-                                // SAFETY: iso_ptr is valid for this isolate's lifetime.
-                                // CpuTimeoutGuard calls terminate_execution() from a timer thread,
-                                // which V8 documents as safe to call from any thread.
-                                let iso_ref: &mut v8::Isolate = unsafe { &mut *iso_ptr };
                                 Some(crate::data_plane::CpuTimeoutGuard::new(
-                                    iso_ref,
+                                    &ctx_scope,
                                     task.cpu_time_limit_ms,
                                 ))
                             } else {
@@ -987,11 +1014,8 @@ impl WorkerPool {
                                             + std::time::Duration::from_secs(30);
                                         loop {
                                             for _ in 0..5 {
-                                                // SAFETY: pump_message_loop requires &Isolate.
-                                                // iso_ptr is valid and pinned to this thread.
-                                                let iso: &v8::Isolate = unsafe { &*iso_ptr };
                                                 v8::Platform::pump_message_loop(
-                                                    &platform, iso, false,
+                                                    &platform, &tc, false,
                                                 );
                                             }
                                             tc.perform_microtask_checkpoint();
@@ -1129,7 +1153,10 @@ impl WorkerPool {
                                     .ok_or_else(|| anyhow!("body key"))?;
                                 if let Some(bval) = obj.get(&tc, b2k.into()) {
                                     if !bval.is_null() && !bval.is_undefined() {
-                                        if let Some(bs) = bval.to_string(&tc) {
+                                        if let Some(bytes) = crate::v8::bytes::bytes_of(bval) {
+                                            // A binary body, e.g. a fetch() response passed through.
+                                            response = response.with_body_bytes(bytes);
+                                        } else if let Some(bs) = bval.to_string(&tc) {
                                             response =
                                                 response.with_body(bs.to_rust_string_lossy(&tc));
                                         }
@@ -1139,6 +1166,14 @@ impl WorkerPool {
                                 Ok(response)
                             })(
                             );
+
+                            let heap_exhausted = heap_tripped.as_ref().is_some_and(|t| t.get());
+                            let result = match &oom_monitor {
+                                Some(mon) if heap_exhausted => Ok(mon.create_oom_response(
+                                    &crate::worker::OomError::V8HeapLimitTriggered,
+                                )),
+                                _ => result,
+                            };
 
                             let duration_ms = t0.elapsed().as_millis() as u64;
                             let status_code = match &result {
@@ -1166,18 +1201,22 @@ impl WorkerPool {
                             // Publish live stats: bump the request count and record the
                             // real V8 used-heap for this isolate so the admin plane shows
                             // measured memory, not an estimate.
-                            // SAFETY: iso_ptr is valid for the duration of this scope block.
-                            let used_heap =
-                                unsafe { (*iso_ptr).get_heap_statistics().used_heap_size() };
+                            let used_heap = ctx_scope.get_heap_statistics().used_heap_size();
                             crate::worker::telemetry::record_request(&isolate_id, used_heap);
+
+                            // The isolate ran into its heap ceiling and was terminated
+                            // mid-allocation; nothing in it can be trusted to be intact.
+                            if heap_exhausted {
+                                warn!("Worker {}: heap limit reached — recycling isolate", id);
+                                break 'requests;
+                            }
 
                             // Soft eviction: recycle the isolate once memory pressure
                             // crosses the Critical/Emergency threshold, reclaiming memory
                             // accumulated across requests before it becomes an OOM. The
                             // outer 'isolate loop builds a fresh isolate on the next pass.
-                            // SAFETY: iso_ptr valid for this scope block.
                             if let Some(ref mut mon) = memory_monitor {
-                                let snap = unsafe { mon.check_after(&mut *iso_ptr) };
+                                let snap = mon.check_after(&mut ctx_scope);
                                 if snap.pressure_level.requires_eviction() {
                                     crate::metrics::TENANT_METRICS.record_pressure_event(
                                         &worker_hostname,

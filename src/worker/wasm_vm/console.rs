@@ -187,7 +187,9 @@ pub use control::{attach_console, default_control_socket, serve_console_control}
 mod control {
     use super::ConsoleRegistry;
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
-    use std::os::unix::io::AsRawFd;
+    use nix::sys::termios::{tcgetattr, tcsetattr, InputFlags, LocalFlags, SetArg, Termios};
+    use std::io::IsTerminal;
+    use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
@@ -209,46 +211,39 @@ mod control {
     /// left on, so the guest's `\n` still maps to `\r\n` and lines don't staircase.
     /// The original terminal settings are restored on drop.
     struct RawTty {
-        fd: std::os::unix::io::RawFd,
-        saved: libc::termios,
+        fd: OwnedFd,
+        saved: Termios,
     }
 
     impl RawTty {
         /// Engage raw mode on stdin, or `None` if stdin is not a TTY.
         fn enable() -> Option<Self> {
-            Self::enable_fd(libc::STDIN_FILENO)
+            Self::enable_fd(std::io::stdin().as_fd())
         }
 
         /// Engage raw input mode on `fd`, or `None` if it is not a TTY or termios
         /// fails. Clears canonical mode, echo, signals and CR->NL; leaves output
         /// processing on. `fd`-parameterized so it is testable against a pty.
-        fn enable_fd(fd: std::os::unix::io::RawFd) -> Option<Self> {
-            // SAFETY: isatty/tcgetattr accept any fd; `saved` is a POD out-param.
-            if unsafe { libc::isatty(fd) } != 1 {
+        fn enable_fd(fd: BorrowedFd<'_>) -> Option<Self> {
+            if !fd.is_terminal() {
                 return None;
             }
-            let mut saved: libc::termios = unsafe { std::mem::zeroed() };
-            if unsafe { libc::tcgetattr(fd, &mut saved) } != 0 {
-                return None;
-            }
-            let mut raw = saved;
-            raw.c_lflag &= !(libc::ICANON | libc::ECHO | libc::ISIG | libc::IEXTEN);
-            raw.c_iflag &= !(libc::ICRNL | libc::IXON);
-            // SAFETY: `raw` is derived from a valid termios; TCSANOW applies now.
-            if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &raw) } != 0 {
-                return None;
-            }
+            // Own a duplicate so the restore on drop cannot hit a reused fd.
+            let fd = fd.try_clone_to_owned().ok()?;
+            let saved = tcgetattr(&fd).ok()?;
+            let mut raw = saved.clone();
+            raw.local_flags
+                .remove(LocalFlags::ICANON | LocalFlags::ECHO | LocalFlags::ISIG | LocalFlags::IEXTEN);
+            raw.input_flags.remove(InputFlags::ICRNL | InputFlags::IXON);
+            tcsetattr(&fd, SetArg::TCSANOW, &raw).ok()?;
             Some(Self { fd, saved })
         }
     }
 
     impl Drop for RawTty {
         fn drop(&mut self) {
-            // SAFETY: restore the exact termios captured in `enable`. Best-effort:
-            // nothing useful to do if the restore itself fails.
-            unsafe {
-                libc::tcsetattr(self.fd, libc::TCSANOW, &self.saved);
-            }
+            // Best-effort: nothing useful to do if the restore itself fails.
+            let _ = tcsetattr(&self.fd, SetArg::TCSANOW, &self.saved);
         }
     }
 
@@ -256,8 +251,7 @@ mod control {
     /// peer that connects must match it — the socket carries root-equivalent guest
     /// console access, so only the daemon's own user may touch it.
     fn current_euid() -> u32 {
-        // SAFETY: geteuid() is always successful and takes no arguments.
-        unsafe { libc::geteuid() }
+        nix::unistd::geteuid().as_raw()
     }
 
     fn io_error(message: impl Into<String>) -> std::io::Error {
@@ -265,40 +259,16 @@ mod control {
     }
 
     /// Return the uid of a connected peer, for authorizing control-socket clients.
-    /// Linux carries peer credentials via `SO_PEERCRED`; macOS/BSD via `getpeereid`
-    /// (the `libc` crate only declares `getpeereid` for the BSD/macOS targets).
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    fn peer_uid(fd: std::os::unix::io::RawFd) -> std::io::Result<u32> {
-        let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
-        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-        // SAFETY: fd is a live connected Unix-socket fd owned by the caller; cred and
-        // len are valid out-params sized for SO_PEERCRED's struct ucred.
-        let rc = unsafe {
-            libc::getsockopt(
-                fd,
-                libc::SOL_SOCKET,
-                libc::SO_PEERCRED,
-                &mut cred as *mut libc::ucred as *mut libc::c_void,
-                &mut len,
-            )
-        };
-        if rc != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(cred.uid)
+    fn peer_uid(socket: &impl AsFd) -> std::io::Result<u32> {
+        let cred = nix::sys::socket::getsockopt(socket, nix::sys::socket::sockopt::PeerCredentials)?;
+        Ok(cred.uid())
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    fn peer_uid(fd: std::os::unix::io::RawFd) -> std::io::Result<u32> {
-        let mut uid: libc::uid_t = 0;
-        let mut gid: libc::gid_t = 0;
-        // SAFETY: fd is a live connected Unix-socket fd owned by the caller; uid/gid
-        // are valid out-params. getpeereid is the macOS/BSD peer-credential call.
-        let rc = unsafe { libc::getpeereid(fd, &mut uid, &mut gid) };
-        if rc != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(uid)
+    fn peer_uid(socket: &impl AsFd) -> std::io::Result<u32> {
+        let (uid, _gid) = nix::unistd::getpeereid(socket)?;
+        Ok(uid.as_raw())
     }
 
     /// Require `path` to be owned by the current euid, refusing otherwise. Used on
@@ -417,7 +387,7 @@ mod control {
             };
             // Authorize the peer by uid: only the daemon's own user may attach, even
             // though the 0700 directory should already prevent anyone else binding in.
-            match peer_uid(stream.as_raw_fd()) {
+            match peer_uid(&stream) {
                 Ok(uid) if uid == current_euid() => {}
                 Ok(uid) => {
                     warn!("rejecting console client with uid {} (expected {})", uid, current_euid());
@@ -680,8 +650,8 @@ mod control {
                     Err(e) => {
                         let good = e.valid_up_to();
                         if good > 0 {
-                            // SAFETY: valid_up_to() guarantees &buf[i..i+good] is UTF-8.
-                            keep_printable(unsafe { std::str::from_utf8_unchecked(&buf[i..i + good]) }, out);
+                            let valid = std::str::from_utf8(&buf[i..i + good]).unwrap_or_default();
+                            keep_printable(valid, out);
                             i += good;
                         }
                         match e.error_len() {
@@ -787,47 +757,30 @@ mod control {
         // must be restored on drop.
         #[test]
         fn raw_tty_flips_and_restores_termios() {
-            let mut master: libc::c_int = 0;
-            let mut slave: libc::c_int = 0;
-            // SAFETY: valid out-params; null for name/termios/winsize is allowed.
-            let rc = unsafe {
-                libc::openpty(
-                    &mut master,
-                    &mut slave,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                )
+            let pty = nix::pty::openpty(None, None).expect("openpty");
+            let read_flags = || {
+                let t = tcgetattr(&pty.slave).unwrap();
+                (t.local_flags, t.input_flags)
             };
-            assert_eq!(rc, 0, "openpty failed");
-
-            let read_lflag = |fd| {
-                let mut t: libc::termios = unsafe { std::mem::zeroed() };
-                assert_eq!(unsafe { libc::tcgetattr(fd, &mut t) }, 0);
-                (t.c_lflag, t.c_iflag)
-            };
-            let (before_l, _) = read_lflag(slave);
-            assert_ne!(before_l & libc::ICANON, 0, "pty starts in canonical mode");
+            let raw_local =
+                LocalFlags::ICANON | LocalFlags::ECHO | LocalFlags::ISIG | LocalFlags::IEXTEN;
+            let (before_l, _) = read_flags();
+            assert!(before_l.contains(LocalFlags::ICANON), "pty starts in canonical mode");
 
             {
-                let _guard = RawTty::enable_fd(slave).expect("raw mode on pty slave");
-                let (dl, di) = read_lflag(slave);
-                assert_eq!(dl & (libc::ICANON | libc::ECHO | libc::ISIG | libc::IEXTEN), 0);
-                assert_eq!(di & (libc::ICRNL | libc::IXON), 0);
+                let _guard = RawTty::enable_fd(pty.slave.as_fd()).expect("raw mode on pty slave");
+                let (dl, di) = read_flags();
+                assert!(!dl.intersects(raw_local));
+                assert!(!di.intersects(InputFlags::ICRNL | InputFlags::IXON));
             }
 
             // Canonical mode + echo must be back on after the guard drops (the
             // pty driver does not report every lflag bit identically across a
             // get/set cycle, so assert the meaningful flags, not bit-equality).
-            let (after_l, after_i) = read_lflag(slave);
-            assert_ne!(after_l & libc::ICANON, 0, "ICANON restored");
-            assert_ne!(after_l & libc::ECHO, 0, "ECHO restored");
-            assert_ne!(after_i & libc::ICRNL, 0, "ICRNL restored");
-            // SAFETY: both fds are open and owned by this test.
-            unsafe {
-                libc::close(master);
-                libc::close(slave);
-            }
+            let (after_l, after_i) = read_flags();
+            assert!(after_l.contains(LocalFlags::ICANON), "ICANON restored");
+            assert!(after_l.contains(LocalFlags::ECHO), "ECHO restored");
+            assert!(after_i.contains(InputFlags::ICRNL), "ICRNL restored");
         }
     }
 }
