@@ -97,3 +97,16 @@ combined with `wasm_vm.snapshot_path`, because placeholders change on every star
 - Values that must be used inside the isolate, such as a key that signs a JWT
   (`nano:gas`), still belong in `env_vars`, where tenant code can read them.
 - `env_vars` and `outbound` are read when an app's workers start.
+
+## Planned
+
+See [SANDBOX.md](SANDBOX.md) for the full roadmap. Two items touch this component:
+
+- **Resilience controls (2.18).** Per-request deadline and timeout, a per-host
+  circuit breaker, a retry budget, and bulkhead/backpressure, following Tiger Style
+  limits and the Finagle / *Release It!* patterns. These live in the `outbound`
+  module so every tenant's traffic goes through one governed path.
+- **Modular vault (2.18).** The file vault becomes one backend behind a trait, so a
+  remote vault (HashiCorp Vault, a cloud secret manager) can be added without
+  changing callers. The `vault` key will accept a tagged backend as well as today's
+  path, so existing config keeps working.

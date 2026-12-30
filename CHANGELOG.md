@@ -35,6 +35,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `outbound`: one allow list for JS and wasm-vm apps, and one vault per app whose
   secrets tenant code can use but never read. See `docs/OUTBOUND.md`. The vault
   file format may still change before 3.0.
+- `docs/SANDBOX.md`: the sandbox design and the roadmap to 3.0 (2.18 process
+  lockdown, outbound resilience controls and a modular vault backend; V8 sandbox
+  demoted to a measure-only item; 3.0 deny-by-default and per-app process
+  isolation).
 
 ### Changed
 
