@@ -71,10 +71,25 @@ fn pbkdf2_iterations_are_capped() {
         "iterations x output blocks must be bounded: {big_output}"
     );
 
+    // A huge salt is expensive even at iterations=1 (it is hashed once per output
+    // block), so the salt must count towards the budget. 32 MiB salt with a
+    // 8192-bit output exceeds it.
+    let big_salt = run_js(
+        &mut cs,
+        "const k = crypto.subtle.importKey('raw', new Uint8Array([1,2,3,4]), {name:'PBKDF2'}, false, ['deriveBits']);
+         const p = crypto.subtle.deriveBits({name:'PBKDF2', hash:'SHA-256', salt:new Uint8Array(32*1024*1024), iterations:1}, k, 8192);
+         return (p && typeof p.then === 'function') ? 'promise' : String(p);",
+    );
+    assert!(
+        big_salt.starts_with("threw:") && big_salt.contains("exceeds"),
+        "a large salt must count towards the work budget: {big_salt}"
+    );
+
     // Normal counts are accepted (a promise, not a throw), at the work ceiling too.
     assert_eq!(derive(&mut cs, "100000", "256"), "promise", "a normal count must be accepted");
+    // Just under the budget (10M minus the 1 salt block for a 16-byte salt).
     assert_eq!(
-        derive(&mut cs, "10000000", "256"),
+        derive(&mut cs, "9999999", "256"),
         "promise",
         "the maximum single-block work must be accepted"
     );

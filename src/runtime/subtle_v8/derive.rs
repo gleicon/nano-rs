@@ -99,12 +99,15 @@ pub(crate) fn subtle_derive_bits(
             // `iterations` is attacker-controlled and `ring::pbkdf2::derive` cannot be
             // interrupted, so unbounded work runs native code straight past the CPU
             // limit and wedges this tenant's worker. Bound the TOTAL work, not just the
-            // count: PBKDF2 runs the PRF `iterations` times per output block, so the
-            // cost is `iterations * blocks`. `byte_length` is already capped (<= 1024).
-            let (algo, hash_len) = match hash_name.to_uppercase().as_str() {
-                "SHA-384" | "SHA384" => (ring::pbkdf2::PBKDF2_HMAC_SHA384, 48usize),
-                "SHA-512" | "SHA512" => (ring::pbkdf2::PBKDF2_HMAC_SHA512, 64usize),
-                _ => (ring::pbkdf2::PBKDF2_HMAC_SHA256, 32usize),
+            // count: cost is `blocks * (iterations + salt_blocks)`. PBKDF2 hashes the
+            // salt once per output block (in U1) and then chains fixed-size hashes
+            // `iterations` times, so a large salt is expensive even at iterations=1.
+            // `byte_length` is already capped (<= 1024). hash_len is the PRF output
+            // size; hash_block_len is its input block size (how salt bytes amortize).
+            let (algo, hash_len, hash_block_len) = match hash_name.to_uppercase().as_str() {
+                "SHA-384" | "SHA384" => (ring::pbkdf2::PBKDF2_HMAC_SHA384, 48usize, 128usize),
+                "SHA-512" | "SHA512" => (ring::pbkdf2::PBKDF2_HMAC_SHA512, 64usize, 128usize),
+                _ => (ring::pbkdf2::PBKDF2_HMAC_SHA256, 32usize, 64usize),
             };
             if iterations < 1 {
                 let msg =
@@ -115,14 +118,15 @@ pub(crate) fn subtle_derive_bits(
             }
             // Budget in PRF-block units: ~16x the OWASP single-block PBKDF2-SHA256
             // guidance, still a bounded amount of uninterruptible native work. A larger
-            // output buys proportionally fewer iterations.
+            // output or salt buys proportionally fewer iterations.
             const PBKDF2_WORK_MAX: u64 = 10_000_000;
             let blocks = byte_length.div_ceil(hash_len).max(1) as u64;
-            let work = (iterations as u64).saturating_mul(blocks);
+            let salt_blocks = (salt.len() as u64).div_ceil(hash_block_len as u64);
+            let work = blocks.saturating_mul((iterations as u64).saturating_add(salt_blocks));
             if work > PBKDF2_WORK_MAX {
                 let msg = v8::String::new(
                     scope,
-                    "deriveBits: PBKDF2 work (iterations x output blocks) exceeds the maximum of 10000000",
+                    "deriveBits: PBKDF2 work (output blocks x (iterations + salt)) exceeds the maximum of 10000000",
                 )
                 .unwrap();
                 let error = v8::Exception::range_error(scope, msg);
