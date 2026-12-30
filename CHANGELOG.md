@@ -3,6 +3,31 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.17.1] - 2026-12-30
+
+### Security advisory
+
+- **Versions up to and including 2.16.15 share a process-crash and host-memory-read
+  flaw.** A tenant could abort the whole process by exhausting an isolate's heap,
+  and could read host memory by passing a crypto key off as a `fetch()` response.
+  Both were fixed in 2.17.0 (see that section). nano is pre-production, so this is
+  recorded here rather than filed as a separate GitHub Security Advisory; operators
+  running 2.16.15 or earlier should upgrade to 2.17.1.
+
+### Security
+
+- **PBKDF2 iteration count was unbounded.** `crypto.subtle.deriveBits` passed an
+  attacker-controlled `iterations` straight to `ring::pbkdf2::derive`, which cannot
+  be interrupted, so a large value ran native code past the CPU limit and held the
+  tenant's worker. Capped at 10,000,000 (a `RangeError` above that); normal use is
+  unaffected.
+
+### Added
+
+- Leak tests (`tests/leak_test.rs`): the PBKDF2 time-leak above, and a space-leak
+  check that repeated buffer allocation returns to baseline after GC (the
+  `v8::bytes` backing-store handoff does not retain discarded buffers).
+
 ## [2.17.0] - 2026-12-29
 
 ### Security

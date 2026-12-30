@@ -15,6 +15,11 @@ jobs:
   build:
     name: Build ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
+    # macOS-arm64 hosted runners are frequently not acquired ("not acquired by
+    # Runner of type hosted"), which must not block a release of the Linux
+    # targets that are the product. That one target is best-effort; the Linux
+    # builds still gate the release.
+    continue-on-error: ${{ matrix.target == 'aarch64-apple-darwin' }}
     strategy:
       fail-fast: false
       matrix:
@@ -85,6 +90,15 @@ jobs:
           pattern: binary-*
           merge-multiple: true
           path: dist/
+
+      - name: Require at least one built artifact
+        run: |
+          count=$(find dist -name '*.tar.gz' | wc -l)
+          echo "built archives: $count"
+          if [ "$count" -eq 0 ]; then
+            echo "no build artifacts — all target builds failed" >&2
+            exit 1
+          fi
 
       - name: Generate release notes
         env:

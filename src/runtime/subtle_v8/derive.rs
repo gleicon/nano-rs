@@ -94,6 +94,21 @@ pub(crate) fn subtle_derive_bits(
 
     let result: Result<Vec<u8>, String> = match alg_name.to_uppercase().as_str() {
         "PBKDF2" => {
+            // `iterations` is attacker-controlled and `ring::pbkdf2::derive` cannot be
+            // interrupted, so an unbounded count runs native code straight past the CPU
+            // limit and wedges this tenant's worker. Cap it. 10M is ~16x the current
+            // OWASP PBKDF2-SHA256 guidance, so real use is unaffected.
+            const PBKDF2_ITERATIONS_MAX: u32 = 10_000_000;
+            if iterations > PBKDF2_ITERATIONS_MAX {
+                let msg = v8::String::new(
+                    scope,
+                    "deriveBits: PBKDF2 iterations exceeds the maximum of 10000000",
+                )
+                .unwrap();
+                let error = v8::Exception::range_error(scope, msg);
+                scope.throw_exception(error);
+                return;
+            }
             let password = crypto_key.handle.as_bytes().to_vec();
             let algo = match hash_name.to_uppercase().as_str() {
                 "SHA-384" | "SHA384" => ring::pbkdf2::PBKDF2_HMAC_SHA384,
