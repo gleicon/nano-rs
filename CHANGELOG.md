@@ -16,11 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- **PBKDF2 iteration count was unbounded.** `crypto.subtle.deriveBits` passed an
+- **PBKDF2 work was unbounded.** `crypto.subtle.deriveBits` passed an
   attacker-controlled `iterations` straight to `ring::pbkdf2::derive`, which cannot
   be interrupted, so a large value ran native code past the CPU limit and held the
-  tenant's worker. Capped at 10,000,000 (a `RangeError` above that); normal use is
-  unaffected.
+  tenant's worker. The total work (`iterations x output blocks`) is now capped at
+  10,000,000 (a `RangeError` above that), and `iterations` is validated as a full
+  integer before use so a value above `u32::MAX` can no longer truncate to a small,
+  silently-weak count. Normal use is unaffected.
 
 ### Added
 

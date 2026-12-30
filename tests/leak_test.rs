@@ -33,26 +33,51 @@ fn pbkdf2_iterations_are_capped() {
     RuntimeAPIs::bind_all(&mut scope, context);
     let mut cs = v8::ContextScope::new(&mut scope, context);
 
+    let derive = |cs: &mut v8::ContextScope<v8::HandleScope>, iterations: &str, bits: &str| {
+        run_js(
+            cs,
+            &format!(
+                "const k = crypto.subtle.importKey('raw', new Uint8Array([1,2,3,4]), {{name:'PBKDF2'}}, false, ['deriveBits']);
+                 const p = crypto.subtle.deriveBits({{name:'PBKDF2', hash:'SHA-256', salt:new Uint8Array(16), iterations:{iterations}}}, k, {bits});
+                 return (p && typeof p.then === 'function') ? 'promise' : String(p);"
+            ),
+        )
+    };
+
     // An enormous count is refused synchronously (RangeError), before deriving.
-    let huge = run_js(
-        &mut cs,
-        "const k = crypto.subtle.importKey('raw', new Uint8Array([1,2,3,4]), {name:'PBKDF2'}, false, ['deriveBits']);
-         crypto.subtle.deriveBits({name:'PBKDF2', hash:'SHA-256', salt:new Uint8Array(16), iterations:2000000000}, k, 256);
-         return 'no throw';",
-    );
+    let huge = derive(&mut cs, "2000000000", "256");
     assert!(
-        huge.starts_with("threw:") && huge.contains("iterations"),
+        huge.starts_with("threw:") && huge.contains("exceeds"),
         "an unbounded PBKDF2 count must be refused: {huge}"
     );
 
-    // A normal count is accepted (returns a promise, not a throw).
-    let ok = run_js(
-        &mut cs,
-        "const k = crypto.subtle.importKey('raw', new Uint8Array([1,2,3,4]), {name:'PBKDF2'}, false, ['deriveBits']);
-         const p = crypto.subtle.deriveBits({name:'PBKDF2', hash:'SHA-256', salt:new Uint8Array(16), iterations:100000}, k, 256);
-         return (p && typeof p.then === 'function') ? 'promise' : String(p);",
+    // A count that overflows u32 must be refused, not truncated: 2^32+1 once became
+    // 1 (a silently-weak derivation that slipped under the cap).
+    let truncating = derive(&mut cs, "4294967297", "256");
+    assert!(
+        truncating.starts_with("threw:"),
+        "a count above u32::MAX must be refused, not truncated: {truncating}"
     );
-    assert_eq!(ok, "promise", "a normal PBKDF2 count must be accepted");
+
+    // Non-positive counts are refused.
+    let zero = derive(&mut cs, "0", "256");
+    assert!(zero.starts_with("threw:"), "zero iterations must be refused: {zero}");
+
+    // The cap bounds TOTAL work: a large output buys proportionally fewer iterations.
+    // 8192-bit output = 32 SHA-256 blocks, so 400000 iterations is 12.8M work > 10M.
+    let big_output = derive(&mut cs, "400000", "8192");
+    assert!(
+        big_output.starts_with("threw:") && big_output.contains("exceeds"),
+        "iterations x output blocks must be bounded: {big_output}"
+    );
+
+    // Normal counts are accepted (a promise, not a throw), at the work ceiling too.
+    assert_eq!(derive(&mut cs, "100000", "256"), "promise", "a normal count must be accepted");
+    assert_eq!(
+        derive(&mut cs, "10000000", "256"),
+        "promise",
+        "the maximum single-block work must be accepted"
+    );
 }
 
 /// Buffers handed to V8 take ownership of a Rust `Vec` (see `v8::bytes`). If that

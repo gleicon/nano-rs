@@ -41,10 +41,12 @@ pub(crate) fn subtle_derive_bits(
         .and_then(|v| v.to_string(scope))
         .map(|s| s.to_rust_string_lossy(scope))
         .unwrap_or_default();
+    // Keep the full i64. Casting to u32 here would truncate: 2^32+1 would become 1,
+    // a silently-weak derivation that also slips under the work cap below.
     let iterations = v8::String::new(scope, "iterations")
         .and_then(|k| alg_obj.get(scope, k.into()))
         .and_then(|v| v.to_integer(scope))
-        .map(|n| n.value() as u32)
+        .map(|n| n.value())
         .unwrap_or(1000);
     let salt = v8::String::new(scope, "salt")
         .and_then(|k| alg_obj.get(scope, k.into()))
@@ -95,14 +97,32 @@ pub(crate) fn subtle_derive_bits(
     let result: Result<Vec<u8>, String> = match alg_name.to_uppercase().as_str() {
         "PBKDF2" => {
             // `iterations` is attacker-controlled and `ring::pbkdf2::derive` cannot be
-            // interrupted, so an unbounded count runs native code straight past the CPU
-            // limit and wedges this tenant's worker. Cap it. 10M is ~16x the current
-            // OWASP PBKDF2-SHA256 guidance, so real use is unaffected.
-            const PBKDF2_ITERATIONS_MAX: u32 = 10_000_000;
-            if iterations > PBKDF2_ITERATIONS_MAX {
+            // interrupted, so unbounded work runs native code straight past the CPU
+            // limit and wedges this tenant's worker. Bound the TOTAL work, not just the
+            // count: PBKDF2 runs the PRF `iterations` times per output block, so the
+            // cost is `iterations * blocks`. `byte_length` is already capped (<= 1024).
+            let (algo, hash_len) = match hash_name.to_uppercase().as_str() {
+                "SHA-384" | "SHA384" => (ring::pbkdf2::PBKDF2_HMAC_SHA384, 48usize),
+                "SHA-512" | "SHA512" => (ring::pbkdf2::PBKDF2_HMAC_SHA512, 64usize),
+                _ => (ring::pbkdf2::PBKDF2_HMAC_SHA256, 32usize),
+            };
+            if iterations < 1 {
+                let msg =
+                    v8::String::new(scope, "deriveBits: PBKDF2 iterations must be positive").unwrap();
+                let error = v8::Exception::type_error(scope, msg);
+                scope.throw_exception(error);
+                return;
+            }
+            // Budget in PRF-block units: ~16x the OWASP single-block PBKDF2-SHA256
+            // guidance, still a bounded amount of uninterruptible native work. A larger
+            // output buys proportionally fewer iterations.
+            const PBKDF2_WORK_MAX: u64 = 10_000_000;
+            let blocks = byte_length.div_ceil(hash_len).max(1) as u64;
+            let work = (iterations as u64).saturating_mul(blocks);
+            if work > PBKDF2_WORK_MAX {
                 let msg = v8::String::new(
                     scope,
-                    "deriveBits: PBKDF2 iterations exceeds the maximum of 10000000",
+                    "deriveBits: PBKDF2 work (iterations x output blocks) exceeds the maximum of 10000000",
                 )
                 .unwrap();
                 let error = v8::Exception::range_error(scope, msg);
@@ -110,12 +130,9 @@ pub(crate) fn subtle_derive_bits(
                 return;
             }
             let password = crypto_key.handle.as_bytes().to_vec();
-            let algo = match hash_name.to_uppercase().as_str() {
-                "SHA-384" | "SHA384" => ring::pbkdf2::PBKDF2_HMAC_SHA384,
-                "SHA-512" | "SHA512" => ring::pbkdf2::PBKDF2_HMAC_SHA512,
-                _ => ring::pbkdf2::PBKDF2_HMAC_SHA256,
-            };
-            let iters = std::num::NonZeroU32::new(iterations.max(1)).unwrap();
+            // `iterations` is >= 1 and `work <= PBKDF2_WORK_MAX` with `blocks >= 1`, so
+            // it fits u32 without truncation.
+            let iters = std::num::NonZeroU32::new(iterations as u32).unwrap();
             let mut out = vec![0u8; byte_length];
             ring::pbkdf2::derive(algo, iters, &salt, &password, &mut out);
             Ok(out)
